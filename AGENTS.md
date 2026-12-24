@@ -34,11 +34,13 @@ TeenyXS is a small headless CMS. It has no npm dependencies and no build step. K
 - **Web standards only in `src/`.** No `node:` imports there. Use `fetch`, `crypto.subtle`, `Request`, `Response`. Node-only code belongs in `server.js`.
 - **Every database uses the same five calls:** `db.all`, `db.get`, `db.run`, `db.init`, `db.batch`. Use `db.batch` for anything that writes many rows: Cloudflare's free plan allows only about 50 database calls per request. Write SQL that SQLite, D1 and Turso all accept. Keep bound parameters under 100 per query (a D1 limit).
 - **Permissions live in `level()` and `auth.trusted`.** Do not add a second place that decides who may write.
-- **HTML from untrusted callers goes through `safeHtml()`** before it is stored. "Untrusted" is anyone without `auth.trusted`.
+- **Text from untrusted callers is cleaned before it is stored.** Formatted text goes through `safeHtml(html, old)`, where `old` is the text being replaced: only class names already on its tags are kept. Plain text and titles go through `noTags()`. "Untrusted" is anyone without `auth.trusted`, and everyone in demo mode.
+- **Check a limit and write in one statement.** Use `addIfRoom()` in `src/core.js` or a single `INSERT ... SELECT ... WHERE`. A count followed by a separate insert lets two requests at once slip past the limit.
 - **Dashboard requests need the `x-csrf` header.** A cookie without it counts as not logged in for writes.
 - **Every content change goes through `applyPatch()`**, which is what keeps the earlier versions.
 - **A new table with content in it** also belongs in `BACKUP` in `src/manage.js`, or backups will miss it.
-- **Raise `SCHEMA_VERSION` in `src/data.js`** when you change a table, and make the change safe to run on an existing database.
+- **Raise `SCHEMA_VERSION` in `src/data.js`** when you change a table, and make the change safe to run on an existing database. The upgrade steps sit in `init` in `src/app.js` and must be safe to run twice.
+- **A new route that accepts a large body** also needs a line in the size check in `server.js`. Everything else is held to 2 MB there before the body is read.
 - Keep the project small. If a change adds more than a few hundred lines, say so before building it.
 - The version lives in `src/util.js` and `package.json`. Change both.
 
@@ -48,3 +50,4 @@ TeenyXS is a small headless CMS. It has no npm dependencies and no build step. K
 - `GET /llms.txt` lists the public content.
 - `POST /mcp` is the MCP endpoint when the owner has switched it on. Tools: `get_site`, `list_entries`, `get_entry`, `create_entry`, `update_entry`.
 - With a Suggest token, new entries are drafts and changes to published entries wait for the owner. Tell the user when that happens, because the change is not live yet.
+- A Suggest token can make 60 changes in 10 minutes, and one save holds about 300,000 characters. A list takes at most 5 `filter[...]` terms. Past a limit the answer is a 429, 413 or 400 with a short message.

@@ -12,7 +12,7 @@ DELETE /api/v1/posts/my-first-post
 POST   /api/v1/forms/contact            { "name": "...", "email": "...", "message": "..." }
 ```
 
-Lists take `limit` (up to 100) and `offset` for paging, and return `total`.
+Lists take `limit` (up to 100) and `offset` for paging, and return `total`. One request can carry at most 5 `filter[...]` terms.
 
 Public content needs no token. For drafts and writes, create a token under **Settings** and send it as `Authorization: Bearer <token>`.
 
