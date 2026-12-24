@@ -22,7 +22,9 @@ Version 0.2.0. Apache 2.0.
 
 ## Try it in one minute
 
-You need [Node.js](https://nodejs.org) 22.13 or newer. Node 24 is the smoother choice (see [Good to know](docs/good-to-know.md)).
+There is a [live demo](https://teenyxs-demo.vercel.app/admin/) if you just want a look. The login is filled in for you, and it resets every hour.
+
+To run it yourself you need [Node.js](https://nodejs.org) 22.13 or newer. Node 24 is the smoother choice (see [Good to know](docs/good-to-know.md)).
 
 ```
 node server.js --demo
@@ -43,6 +45,8 @@ Open http://localhost:8787/admin/ and create the owner account. Your content is 
 It also runs on Vercel, Docker, Cloudflare Workers and Netlify. The steps for each are in [Hosting](docs/hosting.md).
 
 ## Guides
+
+The [wiki](https://github.com/teenycms/TeenyXS/wiki) is the full manual: installing, using the dashboard, settings and fixing common problems. The pages below are the short versions.
 
 | Guide | What is in it |
 | --- | --- |

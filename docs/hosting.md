@@ -55,7 +55,7 @@ Files up to 1 MB are stored in D1. For bigger files, uncomment the `r2_buckets` 
 These hosts have no disk, so the content goes in a free [Turso](https://turso.tech) database.
 
 1. Create a Turso database. Copy its URL (starts with `libsql://`) and create a token for it.
-2. Put this folder in a GitHub repository and import it in Netlify or Vercel. No build command is needed. On Vercel, set the preset to "Other", not "Node".
+2. Put this folder in a GitHub repository and import it in Netlify or Vercel. No build command is needed. On Vercel, set the preset to "Other", not "Node". Vercel then warns about a "possible configuration mismatch". That is fine, carry on.
 3. In the site's environment variables, add `TURSO_URL` and `TURSO_TOKEN`.
 4. Deploy, then open `/admin/` on your new address.
 
