@@ -8,7 +8,7 @@
 - `data-more="More"` on a list adds a button that loads the next lot.
 - The dashboard shows the exact code to paste for a list, a single entry, a search box and a form.
 - The dashboard says so when "Address of your real site" is still empty.
-- Vercel is now tested on the real host.
+- Vercel and Netlify are now tested on the real hosts.
 - Pick a picture's width (Small, Medium, Full width) while editing, in the dashboard and on the page.
 - Pictures no longer spill out of the part they sit in on sites without their own picture rule.
 - A tagged part with no entry yet can be created by clicking it while editing.

@@ -22,7 +22,7 @@ Optional settings, as environment variables:
 | Node.js on any server or VPS | SQLite file | Disk, up to 10 MB each | Tested |
 | Docker | SQLite file in a volume | Volume | Config included, not tested yet |
 | Cloudflare Workers | D1 | R2, or D1 for files up to 1 MB | Tested on Cloudflare's local runtime, not deployed yet |
-| Netlify | Turso | Database, up to 1 MB | Config included, not tested yet |
+| Netlify | Turso | Database, up to 1 MB | Tested |
 | Vercel | Turso | Database, up to 1 MB | Tested |
 
 "Not tested yet" means the files were written from each host's current docs, but nobody has deployed them. If one fails, please open an issue. The Cloudflare setup passes every check on `wrangler dev`, which runs the same engine as the real thing on your own computer.
@@ -59,6 +59,11 @@ These hosts have no disk, so the content goes in a free [Turso](https://turso.te
 3. In the site's environment variables, add `TURSO_URL` and `TURSO_TOKEN`.
 4. Deploy, then open `/admin/` on your new address.
 
-Pick the function region closest to your Turso database (on Vercel: Settings, Functions, Function Region). Left on the default, every request can cross an ocean twice and take over a second.
+Keep the function and the Turso database in the same part of the world. If they are far apart, every request crosses an ocean twice and takes over a second.
+
+- **Vercel:** pick the region under Settings, Functions, Function Region.
+- **Netlify:** the free plan runs functions in US East (Ohio) and does not let you change that, so create the Turso database in a US East region.
+
+If your new Netlify site asks visitors to log in to Netlify before they can see anything, it is set to private. Open the site settings, find "Who can see it" and choose Public. Until then the embed script cannot load on your own site.
 
 [Back to the README](../README.md)
