@@ -3,9 +3,10 @@
 import { VERSION, now, esc, parse, json, text } from './util.js';
 import { collections, entryUrl } from './core.js';
 
-async function liveRows(c, cols, limit) {
+// "what" names the columns. Lists of addresses leave the content itself in the database.
+async function liveRows(c, cols, limit, what = 'collection, slug, title, seo, updated_at') {
   if (!cols.length) return [];
-  return c.db.all(`SELECT * FROM entries WHERE status = 'published' AND published_at <= ? AND collection IN (${cols.map(() => '?').join(',')}) ORDER BY published_at DESC LIMIT ?`,
+  return c.db.all(`SELECT ${what} FROM entries WHERE status = 'published' AND published_at <= ? AND collection IN (${cols.map(() => '?').join(',')}) ORDER BY published_at DESC LIMIT ?`,
     now(), ...cols.map((x) => x.slug), limit);
 }
 
@@ -15,7 +16,7 @@ const withPages = async (c) => (await collections(c)).filter((x) => x.url);
 export async function sitemap(c) {
   const cols = await withPages(c);
   const urls = (await liveRows(c, cols, 5000)).filter((r) => !parse(r.seo, {}).noindex)
-    .map((r) => `<url><loc>${esc(entryUrl(c, cols.find((x) => x.slug === r.collection), r.slug))}</loc><lastmod>${r.updated_at.slice(0, 10)}</lastmod></url>`);
+    .map((r) => `<url><loc>${esc(entryUrl(c, cols.find((x) => x.slug === r.collection), r.slug))}</loc><lastmod>${String(r.updated_at).slice(0, 10)}</lastmod></url>`);
   return text(`<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n${urls.join('\n')}\n</urlset>\n`, 'application/xml');
 }
 
@@ -24,7 +25,7 @@ export const robots = (c) => text(`User-agent: *\nDisallow: /admin/\nDisallow: /
 export async function feed(c, asJson) {
   const col = (await collections(c)).find((x) => x.slug === 'posts');
   const home = c.site.url || c.origin;
-  const posts = (await liveRows(c, [col], 20)).map((r) => ({ ...r, fields: parse(r.data, {}), link: entryUrl(c, col, r.slug) || home }));
+  const posts = (await liveRows(c, [col], 20, '*')).map((r) => ({ ...r, fields: parse(r.data, {}), link: entryUrl(c, col, r.slug) || home }));
   if (asJson) {
     return json({
       version: 'https://jsonfeed.org/version/1.1', title: c.site.name, description: c.site.description, home_page_url: home, feed_url: `${c.origin}/feed.json`,

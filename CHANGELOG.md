@@ -20,6 +20,20 @@
 - Redirects from addresses TeenyXS uses itself, such as /admin, are refused.
 - A file that is too large for the host gets a readable message.
 - On Vercel, /admin without the slash can no longer be framed, and the _headers file is no longer served.
+- A share link for one page now belongs to that page. It follows a rename, and stops working when the page is deleted.
+- Helpers (share links and Suggest tokens) can no longer store a tag in plain text or a title. A "<" that would start a tag gets a space after it.
+- Helpers keep the class names already on a page when they edit it, and cannot add their own.
+- One save from a helper holds about 300,000 characters, and Suggest tokens and suggest links are limited to 60 changes in 10 minutes.
+- Demo mode has limits: 200 entries, 20 collections, forms and files, 50,000 characters per entry, and 8 logins per address in 15 minutes.
+- Switching demo mode off removes the demo login and every token made while it was on.
+- Two-factor codes cannot be used twice.
+- Restore keeps uploaded files the backup names but does not carry, and removes share links whose page did not come back.
+- Redirects: 2,000 characters at most, and none that lead to another site by a trick address.
+- Lists take at most 5 filters in one request.
+- On Node and Docker, only the owner can send a large restore and only the owner or a write token a large upload. Everything else is held to 2 MB.
+- On Node and Docker, a warning is printed when requests come through a proxy and TRUST_PROXY is not set.
+- Tables are allowed in formatted text from helpers.
+- Existing sites upgrade themselves on first start. Nothing needs doing.
 
 ## 0.1.0
 

@@ -12,10 +12,13 @@ const OWNER = { email: 'owner@example.com', password: 'correct-horse' };
 async function site(extra = {}, origin = 'https://cms.test') {
   const s = { headers: {} };
   const sq = new DatabaseSync(':memory:');
-  const db = {
-    all: async (sql, ...p) => sq.prepare(sql).all(...p),
-    get: async (sql, ...p) => sq.prepare(sql).get(...p) ?? null,
-    run: async (sql, ...p) => { sq.prepare(sql).run(...p); },
+  // "slow" makes every call take a moment, like a database reached over the network, so requests can overlap.
+  const pause = () => extra.slow && new Promise((done) => setTimeout(done, 3));
+  // Pass { db: other.db } to start a second copy of the app on a database that already exists.
+  const db = extra.db || {
+    all: async (sql, ...p) => { await pause(); return sq.prepare(sql).all(...p); },
+    get: async (sql, ...p) => { await pause(); return sq.prepare(sql).get(...p) ?? null; },
+    run: async (sql, ...p) => { await pause(); sq.prepare(sql).run(...p); },
     init: async (list) => { for (const sql of list) sq.exec(sql); },
     batch: async (list) => {
       sq.exec('BEGIN');
@@ -439,7 +442,7 @@ test('demo mode', async () => {
   assert.ok(!/<a[^>]*javascript|<iframe/.test(patched.fields.body));
   // Plain text cannot carry a tag either, or switching the field to formatted text later would bring it to life.
   const post = (await s.call('/api/v1/posts', { body: { title: 'Demo post', fields: { excerpt: '<img src=x onerror=x()> 1 > 0' } } })).data;
-  assert.equal(post.fields.excerpt, '&lt;img src=x onerror=x()> 1 > 0');
+  assert.equal(post.fields.excerpt, '< img src=x onerror=x()> 1 > 0');
   const saved = (await s.call('/api/v1/settings', { method: 'PUT', body: { name: 'New name', url: 'https://evil.example', webhook_url: 'https://evil.example/hook' } })).data;
   assert.deepEqual([saved.name, saved.url, saved.webhook_url], ['New name', '', '']);
   assert.equal((await s.call('/api/v1/redirects', { body: { path: '/old', target: 'https://evil.example' } })).status, 403);
@@ -455,4 +458,342 @@ test('demo mode refuses a database that holds a real site', async () => {
   const res = await demo(new Request('https://cms.test/api/v1/pages'), { db, ip: '1', defer: () => {}, demo: true });
   assert.equal(res.status, 500);
   assert.equal(sq.prepare('SELECT COUNT(*) AS n FROM users').get().n, 1, 'the real owner is untouched');
+});
+
+test('requests that arrive at the same moment', async () => {
+  const fresh = await site({ empty: true, slow: true });
+  const setups = await Promise.all(['a', 'b'].map((name) => fresh.call('/api/v1/auth/setup', { body: { ...OWNER, email: `${name}@example.com` }, anon: true })));
+  assert.deepEqual(setups.map((r) => r.status).sort(), [200, 409], 'only one setup makes an owner');
+  const tries = await Promise.all(Array.from({ length: 20 }, () => fresh.call('/api/v1/auth/login', { body: { ...OWNER, password: 'nope' }, anon: true })));
+  assert.equal(tries.filter((r) => r.status === 401).length, 8, 'the login limit holds');
+  assert.equal(tries.filter((r) => r.status === 429).length, 12);
+
+  const s = await site({ slow: true });
+  await s.call('/api/v1/posts', { body: { title: 'Post', fields: { excerpt: 'old', body: '<p>old</p>' } } });
+  const saves = await Promise.all([{ excerpt: 'new' }, { body: '<p>new</p>' }].map((fields) => s.call('/api/v1/posts/post', { method: 'PATCH', body: { fields } })));
+  assert.deepEqual(saves.map((r) => r.status).sort(), [200, 409], 'the second save is told to reload instead of wiping the first');
+
+  // One two-factor code, sent twice at once, logs in once.
+  const { totpCode } = await import('../src/util.js');
+  const { secret } = (await s.call('/api/v1/auth/twofactor', { body: { step: 'start', password: OWNER.password } })).data;
+  const step = Math.floor(Date.now() / 30000);
+  await s.call('/api/v1/auth/twofactor', { body: { step: 'confirm', code: await totpCode(secret, step - 1) } });
+  const code = await totpCode(secret, step);
+  const logins = await Promise.all([1, 2].map(() => s.call('/api/v1/auth/login', { body: { ...OWNER, code }, anon: true })));
+  assert.deepEqual(logins.map((r) => r.status).sort(), [200, 401], 'a code works once');
+});
+
+test('a backup edited by hand, with dates missing', async () => {
+  const s = await site();
+  const backup = (await s.call('/api/v1/backup')).data;
+  backup.entries = [{ id: 'x1', collection: 'pages', slug: 'hand-made', title: 'Hand made', status: 'published', data: '{}', seo: '{}' }];
+  assert.equal((await s.call('/api/v1/backup', { body: backup })).status, 200);
+  const map = await s.call('/sitemap.xml', { anon: true });
+  assert.equal(map.status, 200);
+  assert.match(map.data, /hand-made/);
+});
+
+test('Turso: a batch that fails halfway commits nothing', async (t) => {
+  // A stand-in for Turso: a step runs only if its condition holds, and the insert into "broken" fails.
+  let ran;
+  t.mock.method(globalThis, 'fetch', async (url, opt) => {
+    const { steps } = JSON.parse(opt.body).requests[0].batch;
+    const ok = [];
+    const holds = (cond) => (cond.type === 'not' ? !holds(cond.cond) : ok[cond.step] === true);
+    ran = [];
+    const errors = steps.map((step, i) => {
+      if (step.condition && !holds(step.condition)) return null;
+      ran.push(step.stmt.sql);
+      ok[i] = !step.stmt.sql.includes('broken');
+      return ok[i] ? null : { message: 'no such table: broken' };
+    });
+    return Response.json({ results: [{ type: 'ok', response: { type: 'batch', result: { step_results: [], step_errors: errors } } }, { type: 'ok', response: { type: 'close' } }] });
+  });
+  Object.assign(process.env, { TURSO_URL: 'libsql://db.example', TURSO_TOKEN: 'test' });
+  t.after(() => { delete process.env.TURSO_URL; delete process.env.TURSO_TOKEN; });
+  const { db } = (await import('../src/turso.js')).hostedEnv('', () => {});
+  await db.batch([['DELETE FROM entries'], ['DELETE FROM forms']]);
+  assert.deepEqual(ran, ['BEGIN', 'DELETE FROM entries', 'DELETE FROM forms', 'COMMIT']);
+  await assert.rejects(db.batch([['DELETE FROM entries'], ['INSERT INTO broken VALUES (1)'], ['DELETE FROM forms']]), /no such table/);
+  assert.deepEqual(ran, ['BEGIN', 'DELETE FROM entries', 'INSERT INTO broken VALUES (1)', 'ROLLBACK']);
+});
+
+test('the HTML cleaner', async () => {
+  const { safeHtml } = await import('../src/util.js');
+  assert.equal(safeHtml('<p class="lead" onclick="x()">Hi <b>there</b></p><script>x()</script>'), '<p>Hi <b>there</b></p>&lt;script&gt;x()&lt;/script&gt;');
+  assert.equal(safeHtml('<p class="lead fixed inset-0">Hi</p>', '<p class="lead big">Old</p>'), '<p class="lead">Hi</p>', 'only class names that were already there survive');
+  assert.equal(safeHtml('<table><tr><td>1</td></tr></table>'), '<table><tr><td>1</td></tr></table>', 'tables survive a helper\'s edit');
+  assert.equal(safeHtml('<a href="javascript:x()">a</a> <img src=x onerror=x()>'), '&lt;a href="javascript:x()"&gt;a</a> &lt;img src=x onerror=x()&gt;');
+  // Input made to be slow must not be: each of these took many seconds before.
+  for (const piece of ['<p ', '<a ', '<img ', '<a href="/x" ', 'a', '<p class="', '/']) {
+    const started = Date.now();
+    safeHtml(`<${piece.repeat(Math.ceil(200000 / piece.length))}`);
+    assert.ok(Date.now() - started < 1000, `${piece} is cleaned quickly`);
+  }
+  const s = await site();
+  await s.call('/api/v1/posts', { body: { title: 'Odd', status: 'published', fields: { excerpt: '<'.repeat(200000) } } });
+  const started = Date.now();
+  assert.equal((await s.call('/api/v1/posts/odd', { anon: true })).status, 200);
+  assert.ok(Date.now() - started < 1000, 'a description is made quickly from odd text');
+});
+
+test('addresses that try to leave the site', async () => {
+  const s = await site();
+  const add = (path, target) => s.call('/api/v1/redirects', { body: { path, target } });
+  for (const target of ['/\\evil.example', '//evil.example', '/\t/evil.example', 'javascript:x()']) assert.equal((await add('/old', target)).status, 400, target);
+  assert.equal((await add('/старый/', '/новости')).status, 201, 'letters a header cannot carry are encoded');
+  const hit = await s.raw(`/${encodeURIComponent('старый')}`);
+  assert.deepEqual([hit.status, hit.headers.get('location')], [301, `/${encodeURIComponent('новости')}`]);
+
+  // A share link may change the words of an adopted block, not where it sits on the page.
+  await s.call('/api/v1/blocks', { body: { title: 'Tagline', status: 'published', fields: { body: 'Hi', path: '/', selector: 'h1' } } });
+  const { token } = (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Joe', collection: 'blocks', slug: 'tagline', scope: 'write' } })).data;
+  assert.equal((await s.call('/api/v1/blocks/tagline', { method: 'PATCH', body: { fields: { body: 'Hello', path: '/checkout', selector: 'body' } }, ...s.bearer(token) })).status, 200);
+  const block = (await s.call('/api/v1/blocks/tagline')).data.fields;
+  assert.deepEqual([block.body, block.path, block.selector], ['Hello', '/', 'h1']);
+});
+
+test('bodies in the wrong shape get a clear answer', async () => {
+  const s = await site();
+  assert.equal((await s.call('/api/v1/pages', { body: { title: 'X', fields: 'hello' } })).status, 400);
+  assert.equal((await s.call('/api/v1/collections', { body: { name: 'Odd', fields: [null, 'x', { label: 'Role' }] } })).status, 201);
+  assert.deepEqual((await s.call('/api/v1/collections')).data.items.find((c) => c.slug === 'odd').fields.map((f) => f.key), ['role']);
+
+  const slow = await site({ slow: true });
+  const twice = await Promise.all([1, 2].map(() => slow.call('/api/v1/pages', { body: { title: 'Same name' } })));
+  assert.deepEqual(twice.map((r) => r.status).sort(), [201, 409], 'the same new name twice at once');
+
+  // A helper cannot bury the owner in suggestions.
+  await page(s, 'Visit');
+  const { token } = (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Joe', collection: 'pages', slug: 'visit', scope: 'suggest' } })).data;
+  const suggest = () => s.call('/api/v1/pages/visit', { method: 'PATCH', body: { fields: { body: 'x'.repeat(9000) } }, ...s.bearer(token) });
+  for (let i = 0; i < 20; i++) assert.equal((await suggest()).status, 202);
+  assert.equal((await suggest()).status, 429);
+  assert.equal((await s.call('/api/v1/suggestions')).data.items[0].changes[0].after.length, 3000, 'the list carries the start of each change');
+});
+
+test('restore keeps a file the backup was too small to carry', async () => {
+  const s = await site();
+  const up = (await s.call('/api/v1/media?name=big.png', { body: new Uint8Array([1, 2, 3]), headers: { 'content-type': 'image/png' } })).data;
+  const backup = (await s.call('/api/v1/backup')).data;
+  delete backup.files[up.key];
+  backup.skipped = [up.key];
+  backup.collections = backup.collections.filter((c) => c.slug !== 'posts');
+  assert.equal((await s.call('/api/v1/backup', { body: backup })).status, 200);
+  assert.equal((await s.raw(`/media/${up.key}`)).status, 200, 'the file is still there');
+  assert.equal((await s.call('/feed.xml', { anon: true })).status, 200, 'Posts is put back in the same step');
+});
+
+test('demo mode: setup is off, and a failed reset is tried again', async () => {
+  let broken = true;
+  const s = await site({ demo: true });
+  const batch = s.db.batch;
+  s.db.batch = async (list) => { if (broken && list.length > 10) throw new Error('database away'); return batch(list); };
+  const quiet = console.error;
+  console.error = () => {};
+  assert.equal((await s.call('/api/v1/pages', { anon: true })).status, 500);
+  assert.notEqual((await s.call('/api/v1/auth/setup', { body: OWNER, anon: true })).status, 200, 'nobody can claim the empty site');
+  console.error = quiet;
+  broken = false;
+  assert.equal((await s.call('/api/v1/pages', { anon: true })).data.total, 2, 'the next visit gets the sample site');
+  assert.equal((await s.call('/api/v1/auth/setup', { body: OWNER, anon: true })).status, 403);
+
+  const me = (await s.call('/api/v1/me')).data;
+  await s.signIn('/api/v1/auth/login', me.demo);
+  const upload = () => s.call('/api/v1/media?name=a.png', { body: new Uint8Array([1]), headers: { 'content-type': 'image/png' } });
+  for (let i = 0; i < 20; i++) assert.equal((await upload()).status, 201);
+  assert.equal((await upload()).status, 403, 'the demo holds 20 files at most');
+});
+
+test('limits hold when requests arrive together', async () => {
+  const demo = await site({ demo: true, slow: true });
+  await demo.signIn('/api/v1/auth/login', (await demo.call('/api/v1/me')).data.demo);
+  const many = (n, run) => Promise.all(Array.from({ length: n }, (_, i) => run(i)));
+  const made = (list) => list.filter((r) => r.status === 201).length;
+  const rows = async (table) => (await demo.db.get(`SELECT COUNT(*) AS n FROM ${table}`)).n;
+  await many(215, (i) => demo.call('/api/v1/pages', { body: { title: `Page ${i}` } }));
+  assert.equal(await rows('entries'), 200, 'entries stop at 200');
+  assert.equal(made(await many(30, () => demo.call('/api/v1/media?name=a.png', { body: new Uint8Array([1]), headers: { 'content-type': 'image/png' } }))), 20, 'files stop at 20');
+  await many(30, (i) => demo.call('/api/v1/collections', { body: { name: `Kind ${i}` } }));
+  assert.equal(await rows('collections'), 20, 'collections stop at 20');
+  await many(30, (i) => demo.call('/api/v1/redirects', { body: { path: `/old-${i}`, target: '/new' } }));
+  assert.equal(await rows('redirects'), 20, 'redirects stop at 20');
+  assert.equal((await demo.call('/api/v1/redirects', { body: { path: '/old-0', target: '/newer' } })).status, 201, 'one that exists can still be changed');
+  assert.equal((await demo.call('/api/v1/pages/page-0', { method: 'PATCH', body: { fields: { body: 'x'.repeat(60000) } } })).status, 413, 'a demo entry has a size limit');
+  for (const target of ['/.//evil.example/x', '/a/..//evil.example', '/%2e//evil.example']) assert.equal((await demo.call('/api/v1/redirects', { body: { path: '/old-0', target } })).status, 400, target);
+
+  const s = await site({ slow: true });
+  await page(s, 'Visit');
+  const share = (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Joe', collection: 'pages', slug: 'visit', scope: 'suggest' } })).data.token;
+  const sent = await many(40, () => s.call('/api/v1/pages/visit', { method: 'PATCH', body: { fields: { body: 'x' } }, ...s.bearer(share) }));
+  assert.equal(sent.filter((r) => r.status === 202).length, 20, 'suggestions stop at 20');
+  const ai = (await s.call('/api/v1/tokens', { body: { name: 'AI', scope: 'suggest' } })).data.token;
+  const drafts = [];
+  for (let i = 0; i < 62; i++) drafts.push((await s.call('/api/v1/pages', { body: { title: `Draft ${i}` }, ...s.bearer(ai) })).status);
+  assert.deepEqual([drafts.filter((x) => x === 201).length, drafts.at(-1)], [60, 429], 'a suggest token keeps a steady pace');
+});
+
+test('share links, field types and hand-edited backups', async () => {
+  const s = await site();
+  await page(s, 'Visit', { body: '<p class="lead">Open 7 to 2</p>' });
+  await s.call('/api/v1/posts', { body: { title: 'News', status: 'published', fields: { excerpt: 'Short' } } });
+  const link = async (collection, slug) => (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Joe', collection, slug, scope: 'write' } })).data.token;
+  const visit = await link('pages', 'visit');
+  const news = await link('posts', 'news');
+
+  // A helper keeps the owner's class names and cannot add their own.
+  await s.call('/api/v1/pages/visit', { method: 'PATCH', body: { fields: { body: '<p class="lead fixed inset-0">Open 7 to 3</p>' } }, ...s.bearer(visit) });
+  assert.equal((await s.call('/api/v1/pages/visit')).data.fields.body, '<p class="lead">Open 7 to 3</p>');
+
+  // The link follows the page when it is renamed, and never opens what takes the old name.
+  await s.call('/api/v1/pages/visit', { method: 'PATCH', body: { slug: 'visit-us' } });
+  await page(s, 'Visit', { body: 'A private draft' }, 'draft');
+  assert.equal((await s.call('/api/v1/pages/visit', s.bearer(visit))).status, 404);
+  assert.equal((await s.call('/api/v1/pages/visit-us', s.bearer(visit))).status, 200);
+  await s.call('/api/v1/pages/visit-us', { method: 'DELETE' });
+  assert.equal((await s.call('/api/v1/pages/visit', s.bearer(visit))).status, 401, 'the link goes with the page');
+
+  // Plain text and titles from a helper cannot hold a tag, so they stay harmless if that field is shown as HTML one day.
+  await s.call('/api/v1/posts/news', { method: 'PATCH', body: { title: 'News <img src=x onerror=x()>', fields: { excerpt: '<img src=x onerror=alert(1)> and <b>bold</b>, 5 < 6' } }, ...s.bearer(news) });
+  const saved = (await s.call('/api/v1/posts/news')).data;
+  assert.deepEqual([saved.title, saved.fields.excerpt], ['News < img src=x onerror=x()>', '< img src=x onerror=alert(1)> and < b>bold< /b>, 5 < 6']);
+
+  // A backup edited by hand, with fields in the wrong shape, must not break the site.
+  const backup = (await s.call('/api/v1/backup')).data;
+  backup.collections.find((c) => c.slug === 'pages').fields = {};
+  backup.collections.find((c) => c.slug === 'posts').fields = '"oops"';
+  assert.equal((await s.call('/api/v1/backup', { body: backup })).status, 200);
+  assert.equal((await s.call('/api/v1/embed?refs=posts/news', { anon: true })).status, 200);
+
+  // A login that works clears the wrong tries before it. A stranger is still stopped.
+  for (let i = 0; i < 6; i++) await s.call('/api/v1/auth/login', { body: { ...OWNER, password: 'wrong' }, anon: true });
+  assert.equal((await s.call('/api/v1/auth/login', { body: OWNER, anon: true })).status, 200);
+  const tries = [];
+  for (let i = 0; i < 10; i++) tries.push((await s.call('/api/v1/auth/login', { body: { ...OWNER, password: 'wrong' }, anon: true })).status);
+  assert.deepEqual([tries.filter((x) => x === 401).length, tries.at(-1)], [8, 429]);
+
+  // An address made of slashes is trimmed without the work growing with its length.
+  const started = Date.now();
+  await s.raw(`/x${'/'.repeat(100000)}x`);
+  assert.ok(Date.now() - started < 1000);
+});
+
+test('share links belong to a page, also after an upgrade or a restore', async () => {
+  const s = await site();
+  await page(s, 'Visit', { body: '<p class="lead">Hi</p>' });
+  await page(s, 'Other');
+  const link = async (slug) => (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Joe', collection: 'pages', slug, scope: 'write' } })).data.token;
+  const visit = await link('visit');
+  const other = await link('other');
+  const all = (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Ann', collection: 'pages', scope: 'suggest' } })).data.token;
+
+  // A database from before this version: no page id on its links, and one link whose page is already gone.
+  await s.db.batch([['UPDATE tokens SET entry_id = NULL'], [`UPDATE settings SET value = '2' WHERE key = 'schema'`], [`DELETE FROM entries WHERE slug = 'other'`]]);
+  await s.db.init(['ALTER TABLE tokens DROP COLUMN entry_id']);
+  const now = await site({ db: s.db });
+  assert.equal((await now.call('/api/v1/pages/visit', now.bearer(visit))).status, 200, 'the link found its page');
+  assert.equal((await now.call('/api/v1/pages/visit', now.bearer(other))).status, 401, 'a link without a page is gone');
+  assert.equal((await now.call('/api/v1/pages?status=all', now.bearer(all))).status, 200, 'a link for a whole collection is untouched');
+  assert.equal((await (await site({ db: s.db })).call('/api/v1/pages/visit', now.bearer(visit))).status, 200, 'starting again changes nothing');
+
+  // Class names typed as plain text are not class names. Only the ones on real tags of the old text survive.
+  const patch = (body) => now.call('/api/v1/pages/visit', { method: 'PATCH', body: { fields: { body } }, ...now.bearer(visit) });
+  await patch('<p class="lead">Hi class="fixed inset-0"</p>');
+  await patch('<div class="fixed inset-0 lead">Site closed</div>');
+  assert.equal((await now.call('/api/v1/pages/visit', { anon: true })).data.fields.body, '<div class="lead">Site closed</div>');
+
+  // After a restore that brings a different page under the same name, the old link opens nothing.
+  await now.signIn('/api/v1/auth/login', OWNER);
+  const backup = (await now.call('/api/v1/backup')).data;
+  assert.equal((await now.call('/api/v1/backup', { body: backup })).status, 200);
+  assert.equal((await now.call('/api/v1/pages/visit', now.bearer(visit))).status, 200, 'the same page came back, so the link still works');
+  Object.assign(backup.entries.find((e) => e.slug === 'visit'), { id: 'another-page', status: 'draft', data: '{"body":"Board minutes"}' });
+  assert.equal((await now.call('/api/v1/backup', { body: backup })).status, 200);
+  assert.equal((await now.call('/api/v1/pages/visit', now.bearer(visit))).status, 401);
+
+  // Addresses have a sensible length.
+  assert.equal((await now.call('/api/v1/redirects', { body: { path: '/old', target: `/${'x'.repeat(3000)}` } })).status, 400);
+  await now.call('/api/v1/collections/pages', { method: 'PUT', body: { name: 'Pages', url: `/${'x'.repeat(3000)}`, fields: [] } });
+  assert.equal((await now.call('/api/v1/collections')).data.items.find((c) => c.slug === 'pages').url.length, 200);
+
+  // A suggest link is paced like a suggest token.
+  const sent = [];
+  for (let i = 0; i < 62; i++) sent.push((await now.call('/api/v1/pages', now.bearer(all))).status, (await now.call('/api/v1/pages/visit', { method: 'PATCH', body: { title: `T${i}` }, ...now.bearer(all) })).status);
+  assert.ok(sent.includes(429) && !sent.slice(0, 40).includes(429), 'writes are paced, reads are not counted');
+});
+
+test('demo mode: logins stay limited, and switching it off removes what visitors made', async () => {
+  const demo = await site({ demo: true });
+  const login = (await demo.call('/api/v1/me')).data.demo;
+  const tries = [];
+  for (let i = 0; i < 12; i++) tries.push((await demo.call('/api/v1/auth/login', { body: login, anon: true })).status);
+  assert.deepEqual([tries.filter((x) => x === 200).length, tries.at(-1)], [8, 429]);
+  demo.headers = {};
+  const fresh = await site({ demo: true, db: demo.db, ip: '10.9.9.9' });
+  await fresh.signIn('/api/v1/auth/login', login);
+  const token = (await fresh.call('/api/v1/tokens', { body: { name: 'Planted', scope: 'write' } })).data.token;
+
+  // What an older version left behind when demo was switched off: the login gone, the tokens still there.
+  await demo.db.batch([[`DELETE FROM sessions WHERE user_id = 'demo'`], [`DELETE FROM users WHERE id = 'demo'`]]);
+  const real = await site({ db: demo.db }); // starts as a real site: the owner is set up and logged in
+  assert.equal((await real.call('/api/v1/me')).data.admin, true);
+  assert.equal((await real.call('/api/v1/pages', { body: { title: 'Planted' }, ...real.bearer(token) })).status, 401);
+  const mine = (await real.call('/api/v1/tokens', { body: { name: 'Mine', scope: 'write' } })).data.token;
+  assert.equal((await (await site({ db: demo.db })).call('/api/v1/pages', { body: { title: 'Mine' }, ...real.bearer(mine) })).status, 201, 'the owner\'s own tokens are safe from then on');
+});
+
+test('text from an older version, moved pages and other last gaps', async () => {
+  const { safeHtml } = await import('../src/util.js');
+  assert.equal(safeHtml('Type &lt;b&gt; for bold, <b>like this</b>'), 'Type &lt;b&gt; for bold, <b>like this</b>', 'words about HTML stay words');
+  assert.equal(safeHtml('<div class="modal">x</div>', 'Sample: &lt;div class="modal"&gt;'), '<div>x</div>', 'a class in a code sample is not a class in use');
+
+  const s = await site();
+  await page(s, 'Visit');
+  await s.call('/api/v1/posts', { body: { title: 'News', status: 'published', fields: { excerpt: 'Short' } } });
+  const link = async (collection, slug, scope = 'write') => (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Joe', collection, slug, scope } })).data.token;
+  const visit = await link('pages', 'visit');
+  const news = await link('posts', 'news');
+
+  // What an older version let a helper store, on a database that has not been upgraded yet.
+  await s.db.batch([
+    [`UPDATE entries SET title = 'News <img src=x onerror=x()>', data = '{"excerpt":"<svg onload=x()>","body":"<p>Kept <b>as is</b></p>"}' WHERE slug = 'news'`],
+    [`INSERT INTO suggestions (id, entry_id, patch, author, created_at) SELECT 'old', id, '{"title":"<i>Hi","fields":{"excerpt":"<script>x()</script>"}}', 'Joe', '2026-01-01' FROM entries WHERE slug = 'news'`],
+    [`UPDATE settings SET value = '2' WHERE key = 'schema'`], ['UPDATE tokens SET entry_id = NULL'],
+  ]);
+  await s.db.init(['ALTER TABLE tokens DROP COLUMN entry_id']);
+  const now = await site({ db: s.db });
+  await now.signIn('/api/v1/auth/login', OWNER);
+  const post = (await now.call('/api/v1/posts/news')).data;
+  assert.deepEqual([post.title, post.fields.excerpt, post.fields.body], ['News < img src=x onerror=x()>', '< svg onload=x()>', '<p>Kept <b>as is</b></p>']);
+  assert.equal((await now.db.get(`SELECT patch FROM suggestions WHERE id = 'old'`)).patch, '{"title":"< i>Hi","fields":{"excerpt":"< script>x()< /script>"}}');
+
+  // Ready-made descriptions never hand a tag to the site that prints them, and neither do SEO fields.
+  await now.call('/api/v1/posts/news', { method: 'PATCH', body: { fields: { excerpt: '&lt;/script&gt;&lt;script&gt;x()&lt;/script&gt;' } }, ...now.bearer(news) });
+  await now.call('/api/v1/posts/news', { method: 'PATCH', body: { seo: { title: '</title><script>x()</script>' } } });
+  const served = (await now.call('/api/v1/posts/news', { anon: true })).data;
+  for (const text of [served.meta.description, served.jsonld.description, served.meta.title]) assert.doesNotMatch(text, /<[a-z\/]/i);
+
+  // A helper's save has a size. The owner's does not.
+  const big = { fields: { body: 'x'.repeat(190000), excerpt: 'y'.repeat(190000) } };
+  assert.equal((await now.call('/api/v1/posts/news', { method: 'PATCH', body: big, ...now.bearer(news) })).status, 413);
+  assert.equal((await now.call('/api/v1/posts/news', { method: 'PATCH', body: big })).status, 200);
+
+  // A handful of filters is plenty.
+  const filters = (n) => now.call(`/api/v1/posts?${Array.from({ length: n }, (_, i) => `filter[f${i}]=1`).join('&')}`, { anon: true });
+  assert.deepEqual([(await filters(5)).status, (await filters(6)).status], [200, 400]);
+
+  // A backup edited to move a page into another collection does not carry its link along.
+  const backup = (await now.call('/api/v1/backup')).data;
+  Object.assign(backup.entries.find((e) => e.slug === 'visit'), { collection: 'posts', slug: 'private', status: 'draft' });
+  backup.entries.push({ ...backup.entries.find((e) => e.slug === 'private'), id: 'other', collection: 'pages', data: '{"body":"Not for Joe"}' });
+  assert.equal((await now.call('/api/v1/backup', { body: backup })).status, 200);
+  assert.equal((await now.call('/api/v1/pages/private', now.bearer(visit))).status, 401);
+
+  // The demo login is refused on a real site, even while a demo copy of the app shares its database.
+  const { DEMO_LOGIN } = await import('../src/data.js');
+  const { hashPassword } = await import('../src/util.js');
+  await now.db.run('INSERT INTO users (id, email, pass, created_at) VALUES (?, ?, ?, ?)', 'demo', DEMO_LOGIN.email, await hashPassword(DEMO_LOGIN.password), '2026-01-01');
+  assert.equal((await now.call('/api/v1/auth/login', { body: DEMO_LOGIN, anon: true })).status, 401);
+  await now.db.run(`INSERT INTO sessions (hash, user_id, csrf, expires_at) SELECT 'h', 'demo', 'c', expires_at FROM sessions LIMIT 1`);
+  assert.equal((await now.call('/api/v1/me', { anon: true, headers: { cookie: 'txs_session=x' } })).data.admin, false);
 });

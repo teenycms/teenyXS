@@ -4,7 +4,7 @@
 
 **Backup.** Under **Settings**, "Download backup" saves one file with your content, its earlier versions, collections, forms, messages, redirects and uploaded files (up to about 25 MB of files on Node and Docker, 8 MB on the other hosts). Keep it private, because form messages are in it.
 
-**Restore.** "Restore from a backup" replaces everything on the site with what is in the file. The file is checked first, and the swap happens in one step, so a damaged file changes nothing. Your login, tokens and share links stay as they are. This is also how you move from one host to another: download on the old one, restore on the new one. On Netlify and Vercel a backup has to be smaller than about 4 MB to restore, because of their upload limits.
+**Restore.** "Restore from a backup" replaces everything on the site with what is in the file. The file is checked first, and the swap happens in one step, so a damaged file changes nothing. Your login and tokens stay as they are. Share links stay only for pages that are in the backup. This is also how you move from one host to another: download on the old one, restore on the new one. On Netlify and Vercel a backup has to be smaller than about 2.5 MB to restore, because of their upload limits.
 
 ## Forgot your password?
 

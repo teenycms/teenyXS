@@ -10,10 +10,10 @@ Optional settings, as environment variables:
 | --- | --- |
 | `PORT` | Port to listen on. Default 8787. |
 | `DATA_DIR` | Where the database and uploads go. Default `data`. |
-| `DEMO` | `1` turns on demo mode: sample content, a login anyone can use, and a reset every hour. The risky parts are switched off, so it is safe on a public address. |
+| `DEMO` | `1` turns on demo mode: sample content, a login anyone can use, and a reset every hour. The risky parts are switched off and sizes are limited, so it is safe on a public address. Do not point it at a database that holds a real site. |
 | `SETUP_KEY` | If set, creating the owner account asks for this key. Use it when the address is public before you finish setup. |
 | `RESET_KEY` | Lets you set a new password from the login screen. See [Forgot your password?](backup-and-passwords.md#forgot-your-password). |
-| `TRUST_PROXY` | `1` when TeenyXS sits behind a reverse proxy, so it reads the visitor's address and `https` from the proxy headers. |
+| `TRUST_PROXY` | `1` when TeenyXS sits behind a reverse proxy, so it reads the visitor's address and `https` from the proxy headers. Without it every visitor counts as one address, and a few wrong logins by anyone lock everyone out for a while. |
 
 ## Where you can host it
 

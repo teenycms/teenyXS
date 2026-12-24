@@ -211,7 +211,7 @@ async function render() {
   const [view, a, b] = location.hash.slice(2).split('/').map(decodeURIComponent);
   if (!views[view]) { location.hash = '#/content/pages'; return; }
   try {
-    [cols, pending] = (await Promise.all([api('/collections'), api('/suggestions')])).map((r) => r.items);
+    [cols, pending] = (await Promise.all([api('/collections'), api('/suggestions').catch(() => ({ items: [] }))])).map((r) => r.items);
     shell(await views[view](a, b));
   } catch (e) {
     toast(e.message, true);

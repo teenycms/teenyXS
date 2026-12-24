@@ -104,17 +104,44 @@ export async function checkPassword(password, stored) {
 // --- HTML from people we do not fully trust (share links, suggest tokens) ---
 // Everything is escaped first, then a short list of plain tags is let back in without attributes.
 
-const PLAIN = 'p|br|b|i|em|strong|u|s|ul|ol|li|h1|h2|h3|h4|h5|h6|blockquote|code|pre|span|div|hr';
-const SAFE_URL = '(?:https?:\\/\\/|mailto:|\\/|#)[^"<>\\s]*';
+const PLAIN = 'p br b i em strong u s ul ol li h1 h2 h3 h4 h5 h6 blockquote code pre span div hr table thead tbody tfoot tr th td caption'.split(' ');
+const SAFE_URL = '((?:https?:\\/\\/|mailto:|\\/|#)[^"<>\\s]*)';
+const HREF = new RegExp(`\\shref="${SAFE_URL}"`, 'i');
+const SRC = new RegExp(`\\ssrc="${SAFE_URL}"`, 'i');
 
-export function safeHtml(html) {
-  return String(html ?? '').replace(/</g, '&lt;').replace(/>/g, '&gt;')
-    .replace(new RegExp(`&lt;(\\/?)(${PLAIN})(?:\\s(?:(?!&gt;)[^<>])*)?\\/?&gt;`, 'gi'), '<$1$2>')
-    .replace(new RegExp(`&lt;a\\s(?:(?!&gt;)[^<>])*?href="(${SAFE_URL})"(?:(?!&gt;)[^<>])*&gt;`, 'gi'), '<a href="$1" rel="nofollow noopener">')
-    .replace(/&lt;\/a&gt;/gi, '</a>')
+// Real "<" and ">" are swapped for two marks nobody can type, so a tag is only ever something that was a tag in the
+// text: "&lt;b&gt;" typed as words stays words. The name is read in one go and the look stops at the next mark, so
+// each tag is looked at once and no input can make this slow.
+const marked = (html) => String(html ?? '').replace(/[\x01\x02]/g, '').replace(/</g, '\x01').replace(/>/g, '\x02');
+const TAG = /\x01(\/?)([a-z][a-z0-9]*)(?![a-z0-9])([^\x01\x02]*?)\/?\x02/gi;
+const CLASS = /\sclass="([^"&]{1,300})"/i;
+
+// "keep" is the text being replaced. Only class names on its own tags survive, so a helper can fix a typo without
+// stripping the owner's styling, and cannot bring in classes of their own.
+export function safeHtml(html, keep = '') {
+  const known = new Set();
+  for (const [, end, name, rest] of marked(keep).matchAll(TAG)) {
+    if (!end && /^\s/.test(rest) && PLAIN.includes(name.toLowerCase())) rest.match(CLASS)?.[1].split(' ').forEach((n) => known.add(n));
+  }
+  return marked(html).replace(TAG, (all, end, name, rest) => {
+    const tag = name.toLowerCase();
+    if (rest && !/^\s/.test(rest)) return all;
+    if (PLAIN.includes(tag)) {
+      const names = (!end && rest.match(CLASS)?.[1].split(' ').filter((n) => known.has(n)).join(' ')) || '';
+      return `<${end}${tag}${names ? ` class="${names}"` : ''}>`;
+    }
+    if (tag === 'a') {
+      const href = !end && rest.match(HREF);
+      return end ? '</a>' : href ? `<a href="${href[1]}" rel="nofollow noopener">` : all;
+    }
     // A picture keeps its address and, if it has one, one of the three widths the editors offer.
-    .replace(new RegExp(`&lt;img\\s(?:(?!&gt;)[^<>])*?src="(${SAFE_URL})"(?:(?!&gt;)[^<>])*&gt;`, 'gi'), (tag, src) => {
-      const width = tag.match(/\sstyle="width:\s?(33|66|100)%;?"/i);
-      return `<img src="${src}" alt=""${width ? ` style="width:${width[1]}%"` : ''}>`;
-    });
+    const src = tag === 'img' && !end && rest.match(SRC);
+    if (!src) return all;
+    const width = rest.match(/\sstyle="width:\s?(33|66|100)%;?"/i);
+    return `<img src="${src[1]}" alt=""${width ? ` style="width:${width[1]}%"` : ''}>`;
+  }).replace(/\x01/g, '&lt;').replace(/\x02/g, '&gt;');
 }
+
+// For text that is not formatted: a "<" that would start a tag gets a space after it, so it can never become one,
+// wherever that text is shown later. "5 < 6" stays as typed.
+export const noTags = (text) => String(text ?? '').replace(/<(?=[a-z\/!?])/gi, '< ');

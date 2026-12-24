@@ -8,7 +8,7 @@
 // }
 
 import { json, fail, HttpError, CORS } from './util.js';
-import { SCHEMA, SCHEMA_VERSION, seedBuiltin, seedDemo } from './data.js';
+import { SCHEMA, SCHEMA_VERSION, seedBuiltin, seedDemo, tidyStored } from './data.js';
 import { authenticate, loadSite, collection } from './core.js';
 import { listEntries, getEntry, createEntry, updateEntry, deleteEntry, revisionsRoute, embed } from './entries.js';
 import { authRoute, me, collectionsRoute, formsRoute, redirectsRoute, mediaRoute, serveMedia, suggestionsRoute, tokensRoute, settingsRoute, backupRoute } from './manage.js';
@@ -31,13 +31,24 @@ async function init({ db, demo }) {
   try { version = (await db.get(`SELECT value FROM settings WHERE key = 'schema'`))?.value; } catch { /* first run, no tables yet */ }
   if (version !== SCHEMA_VERSION) {
     await db.init(SCHEMA);
+    // Version 3: a share link for one page remembers the page itself, not its name. Older tables get the column,
+    // links are matched to their page once, and a link whose page is gone is removed.
+    await db.get('SELECT entry_id FROM tokens LIMIT 1').catch(() => db.run('ALTER TABLE tokens ADD COLUMN entry_id TEXT'));
+    await db.batch([
+      ['UPDATE tokens SET entry_id = (SELECT id FROM entries WHERE entries.collection = tokens.collection AND entries.slug = tokens.slug) WHERE slug IS NOT NULL AND entry_id IS NULL'],
+      ['DELETE FROM tokens WHERE slug IS NOT NULL AND entry_id IS NULL'],
+    ]);
+    if (version) await tidyStored(db);
     await seedBuiltin(db);
     await db.run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('schema', ?)`, SCHEMA_VERSION);
   }
   // The demo login is public knowledge, so it must not survive when demo mode is switched off.
   if (!demo) {
-    await db.run(`DELETE FROM sessions WHERE user_id = 'demo'`);
-    await db.run(`DELETE FROM users WHERE id = 'demo'`);
+    // Tokens and share links made while it was on go with it: any visitor could have made one. The demo's own
+    // marker is what shows it was on, also on a database where an older version already removed the login.
+    if (await db.get(`SELECT key FROM settings WHERE key = 'demo_reset'`)) {
+      await db.batch([[`DELETE FROM sessions WHERE user_id = 'demo'`], ['DELETE FROM tokens'], [`DELETE FROM users WHERE id = 'demo'`], [`DELETE FROM settings WHERE key = 'demo_reset'`]]);
+    }
   }
 }
 
@@ -47,8 +58,19 @@ async function demoReset({ db, media }) {
   // Resetting wipes all content, so refuse to do it to a database that holds a real site.
   if (await db.get(`SELECT id FROM users WHERE id != 'demo' LIMIT 1`)) fail(500, 'Demo mode is on, but this database holds a real site. Turn DEMO off or use an empty database.');
   const saved = Number((await db.get(`SELECT value FROM settings WHERE key = 'demo_reset'`))?.value) || 0;
-  nextReset = saved > Date.now() ? saved : Date.now() + 3600e3;
-  if (nextReset !== saved) await seedDemo(db, media, nextReset);
+  if (saved > Date.now()) { nextReset = saved; return; }
+  const next = Date.now() + 3600e3;
+  // On hosts that run several copies at once, only the copy that moves the saved time forward does the reset.
+  const claim = (to, from) => db.get(`UPDATE settings SET value = ? WHERE key = 'demo_reset' AND value = ? RETURNING key`, String(to), String(from));
+  if (saved && !(await claim(next, saved))) return;
+  try {
+    await seedDemo(db, media, next);
+    nextReset = next;
+  } catch (e) {
+    // A reset that failed is tried again on the next visit, not an hour later.
+    if (saved) await claim(saved, next).catch(() => {});
+    throw e;
+  }
 }
 
 export async function handle(request, env) {
@@ -60,14 +82,14 @@ export async function handle(request, env) {
     return await route(request, env);
   } catch (e) {
     if (e instanceof HttpError) return json({ error: e.message }, e.status, e.status === 401 ? { 'www-authenticate': 'Bearer' } : {});
-    console.error(e);
+    console.error(request.method, new URL(request.url).pathname, e);
     return json({ error: 'Something went wrong on the server.' }, 500);
   }
 }
 
 async function route(req, env) {
   const url = new URL(req.url);
-  const path = url.pathname.replace(/\/+$/, '') || '/';
+  const path = url.pathname.replace(/(?<!\/)\/+$/, '') || '/';
   const c = { req, env, db: env.db, url, m: req.method, origin: url.origin };
   if (c.m === 'OPTIONS') return new Response(null, { status: 204, headers: CORS });
   c.site = await loadSite(c.db);
