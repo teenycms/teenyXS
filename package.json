@@ -1,0 +1,21 @@
+{
+  "name": "teenyxs",
+  "version": "0.1.0",
+  "description": "A tiny headless CMS with no dependencies. Runs on Node.js, Docker, Cloudflare Workers, Netlify and Vercel.",
+  "license": "Apache-2.0",
+  "type": "module",
+  "private": true,
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node server.js",
+    "demo": "node server.js --demo",
+    "deploy:cloudflare": "npx wrangler deploy",
+    "test": "node --test"
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/teenycms/TeenyXS.git"
+  }
+}

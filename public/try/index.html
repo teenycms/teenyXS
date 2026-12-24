@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>TeenyXS test page</title>
+<style>
+  body { font: 17px/1.65 Georgia, serif; max-width: 40rem; margin: 3rem auto 8rem; padding: 0 1.2rem; color: #2b2622; background: #fff; }
+  h1 { font-size: 2.2rem; line-height: 1.2; }
+  h2 { margin-top: 2.5rem; }
+  .hint { font: 14px/1.5 system-ui, sans-serif; background: #eef6f5; border-radius: 8px; padding: .8rem 1rem; color: #24413f; }
+  input, textarea { font: inherit; width: 100%; padding: .4rem .6rem; box-sizing: border-box; }
+  button { font: inherit; padding: .4rem 1rem; }
+</style>
+</head>
+<body>
+<p class="hint">This is a plain HTML page that stands in for your own website. Open the dashboard and press
+"Edit on your site" to try editing here. In demo mode the parts below are filled from the sample content.</p>
+
+<!-- Tagged: filled from the block called "tagline". The text here shows until it loads. -->
+<h1 data-teeny="blocks/tagline">A headline that lives in the HTML</h1>
+
+<!-- Not tagged: try "Adopt" on these two. -->
+<p>This paragraph is ordinary HTML with no tags at all. In edit mode, press Adopt and click it. From then on you can change it from the page.</p>
+<p id="hours">Open Tuesday to Sunday, 7 am to 2 pm.</p>
+
+<h2>About</h2>
+<div data-teeny="pages/about"><p>The "about" page will show here once it exists.</p></div>
+
+<h2>Latest posts</h2>
+<div data-teeny-list="posts" data-limit="3"><p>No posts yet.</p></div>
+
+<h2>Contact</h2>
+<div data-teeny-form="contact"><p>Make a form called "contact" in the dashboard and it shows up here.</p></div>
+
+<script src="/embed.js"></script>
+</body>
+</html>

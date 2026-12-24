@@ -1,0 +1,13 @@
+data/
+node_modules/
+.git/
+.env
+.wrangler/
+.netlify/
+.vercel/
+netlify/
+api/
+*.md
+test/
+docs/
+.impeccable/

@@ -1,0 +1,15 @@
+services:
+  teenyxs:
+    build: .
+    ports:
+      - "8787:8787"
+    volumes:
+      - teenyxs_data:/data
+    environment:
+      DEMO: "0"          # "1" turns on demo mode
+      # SETUP_KEY: ""    # optional: ask for this key when the owner account is created
+      # TRUST_PROXY: "1" # set when running behind a reverse proxy such as Caddy or nginx
+    restart: unless-stopped
+
+volumes:
+  teenyxs_data:

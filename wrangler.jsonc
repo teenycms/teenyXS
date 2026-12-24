@@ -1,0 +1,17 @@
+// Cloudflare Workers settings. Deploy with: npx wrangler deploy
+// Wrangler creates the D1 database for you on the first deploy.
+{
+  "name": "teenyxs",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "assets": { "directory": "./public" },
+  "d1_databases": [{ "binding": "DB", "database_name": "teenyxs" }],
+
+  // Optional: files up to 10 MB in R2. Without it, uploads up to 1 MB are kept in D1.
+  // R2 is free for small sites but asks for a card on your Cloudflare account.
+  // "r2_buckets": [{ "binding": "MEDIA", "bucket_name": "teenyxs-media" }],
+
+  // Set DEMO to "1" for a public demo with sample content that resets every hour.
+  // Only do that on an empty database: demo mode refuses to run on one that holds a real site.
+  "vars": { "DEMO": "0" }
+}
