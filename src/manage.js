@@ -247,6 +247,7 @@ export async function redirectsRoute(c, auth) {
   if (!oldPathOk(path)) fail(400, 'The old address must start with a slash, like /old-page, and cannot be one TeenyXS uses itself, like /admin.');
   if (!targetOk(target)) fail(400, 'The new address must start with a slash or with https://.');
   if (path === target) fail(400, 'A redirect cannot point to itself.');
+  if (c.env.demo && isUrl(target)) fail(403, 'In demo mode a redirect can only lead to another address on this site.');
   await db.run('INSERT OR REPLACE INTO redirects (path, target, code) VALUES (?, ?, ?)', path, target, Number(b.code) === 302 ? 302 : 301);
   return json({ path }, 201);
 }
@@ -459,7 +460,8 @@ export async function settingsRoute(c, auth) {
   if ('mcp' in b) next.mcp = !!b.mcp;
   next.url = next.url.replace(/\/+$/, '');
   for (const k of ['url', 'webhook_url']) if (next[k] && !isUrl(next[k])) fail(400, 'Addresses must start with http:// or https://.');
-  if (c.env.demo) next.webhook_url = c.site.webhook_url;
+  // The demo login is public, so a visitor must not be able to point the site or its webhook somewhere else.
+  if (c.env.demo) Object.assign(next, { url: c.site.url, webhook_url: c.site.webhook_url });
   await c.db.run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('site', ?)`, JSON.stringify(next));
   return json(next);
 }

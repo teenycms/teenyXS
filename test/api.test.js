@@ -432,6 +432,18 @@ test('demo mode', async () => {
   assert.equal((await s.call('/api/v1/auth/password', { body: { current: me.demo.password, next: 'another-pass' } })).status, 403);
   assert.equal((await s.call('/api/v1/backup', { body: { teenyxs: '0.1.0' } })).status, 403);
   assert.equal((await s.call('/api/v1/auth/reset', { body: { email: me.demo.email, key: 'x', password: 'another-pass' }, anon: true })).status, 403);
+  // The login is public, so the demo owner gets no more trust than a share link.
+  const page = (await s.call('/api/v1/pages', { body: { title: 'Demo test', status: 'published', fields: { body: '<p>ok</p><script>alert(1)</script><img src="/x.png" onerror="x()">' } } })).data;
+  assert.ok(!/<script|onerror/.test(page.fields.body) && page.fields.body.includes('<p>ok</p>'));
+  const patched = (await s.call('/api/v1/pages/demo-test', { method: 'PATCH', body: { fields: { body: '<a href="javascript:x">a</a><iframe src="//e"></iframe>' } } })).data;
+  assert.ok(!/<a[^>]*javascript|<iframe/.test(patched.fields.body));
+  // Plain text cannot carry a tag either, or switching the field to formatted text later would bring it to life.
+  const post = (await s.call('/api/v1/posts', { body: { title: 'Demo post', fields: { excerpt: '<img src=x onerror=x()> 1 > 0' } } })).data;
+  assert.equal(post.fields.excerpt, '&lt;img src=x onerror=x()> 1 > 0');
+  const saved = (await s.call('/api/v1/settings', { method: 'PUT', body: { name: 'New name', url: 'https://evil.example', webhook_url: 'https://evil.example/hook' } })).data;
+  assert.deepEqual([saved.name, saved.url, saved.webhook_url], ['New name', '', '']);
+  assert.equal((await s.call('/api/v1/redirects', { body: { path: '/old', target: 'https://evil.example' } })).status, 403);
+  assert.equal((await s.call('/api/v1/redirects', { body: { path: '/old', target: '/new' } })).status, 201);
 });
 
 test('demo mode refuses a database that holds a real site', async () => {

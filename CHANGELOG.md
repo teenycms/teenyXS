@@ -9,6 +9,7 @@
 - The dashboard shows the exact code to paste for a list, a single entry, a search box and a form.
 - The dashboard says so when "Address of your real site" is still empty.
 - Vercel and Netlify are now tested on the real hosts.
+- Demo mode is safe to put on a public address: formatted text is always cleaned, and visitors cannot change the address of the real site or add redirects that lead to other sites.
 - Pick a picture's width (Small, Medium, Full width) while editing, in the dashboard and on the page.
 - Pictures no longer spill out of the part they sit in on sites without their own picture rule.
 - A tagged part with no entry yet can be created by clicking it while editing.

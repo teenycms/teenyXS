@@ -15,7 +15,9 @@ function validDate(s) {
 }
 
 // Keeps only the fields the collection defines and fixes their types.
-function clean(col, input, trusted) {
+// In demo mode the login is public, so nobody is trusted: formatted text is always cleaned, and other text
+// cannot hold a tag either, in case a visitor later switches that field to formatted text.
+function clean(c, col, input, trusted) {
   const out = {};
   for (const f of col.fields) {
     if (!(f.key in input)) continue;
@@ -24,7 +26,8 @@ function clean(col, input, trusted) {
     else if (f.type === 'boolean') out[f.key] = !!v;
     else {
       const s = String(v ?? '').slice(0, 200000);
-      out[f.key] = f.type === 'richtext' && !trusted ? safeHtml(s) : s;
+      if (f.type === 'richtext') out[f.key] = trusted && !c.env.demo ? s : safeHtml(s);
+      else out[f.key] = c.env.demo ? s.replace(/</g, '&lt;') : s;
     }
   }
   return out;
@@ -105,7 +108,7 @@ export async function createEntry(c, col, auth) {
     id: uid(), collection: col.slug, slug, title,
     // Only full write access can publish. Suggest tokens (the default for AI tools) always create drafts.
     status: lvl === 3 && b.status === 'published' ? 'published' : 'draft',
-    data: JSON.stringify(clean(col, b.fields || {}, auth.trusted)), seo: JSON.stringify(cleanSeo(b.seo || {})),
+    data: JSON.stringify(clean(c, col, b.fields || {}, auth.trusted)), seo: JSON.stringify(cleanSeo(b.seo || {})),
     published_at: validDate(b.published_at) || t, created_at: t, updated_at: t,
   };
   await c.db.run('INSERT INTO entries (id, collection, slug, title, status, data, seo, published_at, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)', ...Object.values(row));
@@ -138,7 +141,7 @@ export async function updateEntry(c, col, slug, auth) {
   const b = await body(c);
   const patch = {};
   if (typeof b.title === 'string' && b.title.trim()) patch.title = b.title.trim().slice(0, 200);
-  if (b.fields && typeof b.fields === 'object') patch.fields = clean(col, b.fields, auth.trusted);
+  if (b.fields && typeof b.fields === 'object') patch.fields = clean(c, col, b.fields, auth.trusted);
 
   // Without write access the change waits for the owner. The one exception: an API token may keep working on a draft.
   if (lvl < 3 && !(row.status === 'draft' && auth.kind === 'api')) {
