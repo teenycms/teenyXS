@@ -1,0 +1,20 @@
+# Good to know
+
+- **Public content is cached for a minute** in the visitor's browser, and feeds and the sitemap for five. A change can take that long to show up for someone who just loaded the page. Editors always see the fresh version.
+- **Node 22 prints a warning** that SQLite is experimental. It works. Node 24.15 and newer do not show it.
+- **Finish setup right after deploying.** Until the owner account exists, anyone who finds the address could create it. Set `SETUP_KEY` if that worries you.
+- **Passwords** are hashed with PBKDF2-SHA512, 100,000 rounds. That is the ceiling Cloudflare Workers allows.
+- **Share and edit links** carry their pass after the `#` in the address. It is never sent to your web server, but scripts on that page can read it. Use short expiry times.
+- **Content from share links and Suggest tokens is cleaned** down to plain formatting, links and images before it is stored.
+- **One owner account.** There are no extra users or roles yet. Share links cover the "let a client edit" case.
+- **Forms** stop simple bots with a hidden field and a timing check. There is no captcha.
+
+## Tests
+
+```
+npm test
+```
+
+This runs every part of the API against an empty in-memory database. It needs nothing installed besides Node.
+
+[Back to the README](../README.md)

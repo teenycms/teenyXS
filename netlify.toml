@@ -1,4 +1,4 @@
-# Netlify settings. Set TURSO_URL and TURSO_TOKEN in the site's environment variables (see README).
+# Netlify settings. Set TURSO_URL and TURSO_TOKEN in the site's environment variables (see docs/hosting.md).
 [build]
   publish = "public"
 
