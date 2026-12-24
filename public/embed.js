@@ -9,6 +9,9 @@
      <img data-teeny="blocks/logo">                     the "image" field
      <div data-teeny-list="posts" data-limit="5"></div> a list, with an optional <template> inside
      <div data-teeny-form="contact"></div>              a form
+     <div data-teeny-entry="posts"></div>               one entry, picked by the address: /post?slug=my-post
+     <div data-teeny-search="posts"></div>              a search box with its results
+   Add data-more="More" to a list for a button that loads the next lot.
 
    Add data-page="pages/about" to the script tag to also set the page title, description and JSON-LD.
    Whatever is already in the HTML stays visible if the CMS cannot be reached. */
@@ -18,7 +21,8 @@
   const api = (path, opt) => fetch(`${base}/api/v1${path}`, { cache: state.fresh ? 'reload' : 'default', ...opt }).then((r) => (r.ok ? r.json() : Promise.reject(r)));
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (ch) => `&#${ch.charCodeAt(0)};`);
   // "items" remembers every filled element, so the on-page editor knows what can be edited.
-  const state = { base, token: null, items: [] };
+  // "missing" holds tagged elements whose entry does not exist yet, so the owner can create it with a click.
+  const state = { base, token: null, items: [], missing: [], html: {} };
 
   // A share or edit link carries a pass after the #. Keep it for this tab only and clean the address bar.
   try {
@@ -40,6 +44,7 @@
       else if (html) el.innerHTML = value;
       else el.textContent = value;
     }
+    el.setAttribute('data-txs', '');
     state.items.push({ el, ref, field, html });
   }
 
@@ -49,12 +54,35 @@
     return tpl.replace(/\{\{\{(\w+)\}\}\}/g, (_, k) => val(k)).replace(/\{\{(\w+)\}\}/g, (_, k) => esc(val(k)));
   }
 
-  function list(el) {
-    const tpl = el.querySelector('template')?.innerHTML || '<article><h3><a href="{{url}}">{{title}}</a></h3><p>{{excerpt}}</p></article>';
-    const query = new URLSearchParams({ limit: el.dataset.limit || 10, sort: el.dataset.sort || '-published_at' });
-    api(`/${el.dataset.teenyList}?${query}`).then(({ items }) => {
-      if (items.length) el.innerHTML = items.map((item) => template(tpl, item)).join('');
+  const rowsOf = (el) => el.querySelector('template')?.innerHTML || '<article><h3><a href="{{url}}">{{title}}</a></h3><p>{{excerpt}}</p></article>';
+
+  // Puts entries into "box". With a "more" label, a button loads the next lot for as long as there is one.
+  // "empty" is what to say when nothing comes back. Without it, the box keeps what it already shows.
+  function show(box, collection, tpl, query, more, empty) {
+    const page = (offset) => api(`/${collection}?${new URLSearchParams({ ...query, offset })}`).then(({ items, total }) => {
+      if (!offset && !items.length) { if (empty) box.textContent = empty; return; }
+      box.querySelector('.teenyxs-more')?.remove();
+      if (!offset) box.innerHTML = '';
+      box.insertAdjacentHTML('beforeend', items.map((item) => template(tpl, item)).join(''));
+      box.setAttribute('data-txs', '');
+      const next = offset + items.length;
+      if (more && next < total) box.append(Object.assign(document.createElement('button'), { type: 'button', className: 'teenyxs-more', textContent: more, onclick: () => page(next) }));
     }).catch(() => {});
+    page(0);
+  }
+
+  function list(el) {
+    show(el, el.dataset.teenyList, rowsOf(el), { limit: el.dataset.limit || 10, sort: el.dataset.sort || '-published_at' }, el.dataset.more);
+  }
+
+  function search(el) {
+    const tpl = rowsOf(el);
+    const label = esc(el.dataset.label || 'Search');
+    el.innerHTML = `<form role="search" class="teenyxs-search"><input type="search" name="q" required aria-label="${label}" placeholder="${label}"> <button type="submit">${label}</button></form><div aria-live="polite"></div>`;
+    el.firstChild.addEventListener('submit', (ev) => {
+      ev.preventDefault();
+      show(el.lastChild, el.dataset.teenySearch, tpl, { limit: el.dataset.limit || 10, q: ev.target.q.value }, el.dataset.more || 'More', el.dataset.empty || 'Nothing found.');
+    });
   }
 
   function form(el, def) {
@@ -103,7 +131,20 @@
   }
 
   async function load() {
+    // Pictures never spill out of the part they sit in. :where() keeps this weaker than any rule the site has of its own.
+    document.head.append(Object.assign(document.createElement('style'), { textContent: ':where([data-txs] img,img[data-txs]){max-width:100%;height:auto}' }));
+    // A one-entry page takes the entry's name from the address: /post?slug=my-post, or the last part of /blog/my-post.
+    const slug = new URLSearchParams(location.search).get('slug') || location.pathname.split('/').filter(Boolean).pop()?.replace(/\.html?$/, '') || '';
+    if (/^[\w-]+$/.test(slug)) {
+      for (const el of document.querySelectorAll('[data-teeny-entry]')) {
+        const ref = `${el.dataset.teenyEntry}/${slug}`;
+        const parts = el.querySelectorAll('[data-field]'); // fill the marked parts inside, or the element itself
+        for (const part of parts.length ? parts : [el]) part.dataset.teeny = ref;
+        script.dataset.page ||= ref; // the page title and description follow the entry
+      }
+    }
     document.querySelectorAll('[data-teeny-list]').forEach(list);
+    document.querySelectorAll('[data-teeny-search]').forEach(search);
     document.querySelectorAll('[data-teeny-form]').forEach((el) => api(`/forms/${el.dataset.teenyForm}`).then((def) => form(el, def)).catch(() => {}));
     if (script.dataset.page) api(`/${script.dataset.page}`).then(seo).catch(() => {});
 
@@ -112,7 +153,11 @@
     const refs = [...new Set(tagged.map((el) => el.dataset.teeny))];
     try {
       const data = await api(`/embed?path=${encodeURIComponent(location.pathname)}&refs=${encodeURIComponent(refs.join(','))}`);
-      for (const el of tagged) if (data.entries[el.dataset.teeny]) fill(el, el.dataset.teeny, data.entries[el.dataset.teeny], data.html);
+      state.html = data.html;
+      for (const el of tagged) {
+        if (data.entries[el.dataset.teeny]) fill(el, el.dataset.teeny, data.entries[el.dataset.teeny], data.html);
+        else state.missing.push(el);
+      }
       for (const { ref, selector } of data.adopted) {
         let el = null;
         try { el = document.querySelector(selector); } catch { /* the page changed and the selector no longer parses */ }

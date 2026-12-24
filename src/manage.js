@@ -1,6 +1,6 @@
 // Everything the dashboard manages besides entries: login, collections, forms, media, suggestions, tokens, redirects, settings.
 
-import { VERSION, now, uid, slugify, parse, json, fail, isEmail, isUrl, sha256, randomToken, hashPassword, checkPassword, toBase64, fromBase64 } from './util.js';
+import { VERSION, now, uid, slugify, parse, json, fail, isEmail, isUrl, sha256, randomToken, hashPassword, checkPassword, toBase64, fromBase64, totpSecret, totpStep } from './util.js';
 import { authenticate, requireAdmin, body, collections, collection, cookie, throttle, notify } from './core.js';
 import { applyPatch } from './entries.js';
 import { BUILTIN, DEMO_LOGIN, seedBuiltin } from './data.js';
@@ -20,6 +20,11 @@ async function startSession(c, userId) {
   await c.db.run('INSERT INTO sessions (hash, user_id, csrf, expires_at) VALUES (?, ?, ?, ?)', await sha256(token), userId, csrf, later(7 * 24 * HOUR));
   return json({ ok: true }, 200, { 'set-cookie': sessionCookie(c, token, 7 * 24 * 3600) });
 }
+
+// Two-factor login is kept under one settings key: { secret, on, step }. "step" is the last code used.
+const twoFactor = async (db) => parse((await db.get(`SELECT value FROM settings WHERE key = 'totp'`))?.value, {});
+const saveTwoFactor = (db, value) => db.run(`INSERT OR REPLACE INTO settings (key, value) VALUES ('totp', ?)`, JSON.stringify(value));
+const typedCode = (b) => String(b.code ?? '').replace(/\D/g, '');
 
 export async function authRoute(c, action) {
   const { db, env } = c;
@@ -46,6 +51,14 @@ export async function authRoute(c, action) {
     if (await throttle(c, 'login', 8, 900)) fail(429, 'Too many tries. Wait 15 minutes and try again.');
     const user = await db.get('SELECT * FROM users WHERE email = ?', email);
     if (!(await checkPassword(password, user?.pass)) || !user) fail(401, 'Wrong email or password.');
+    // The code is only asked for once the password is right, so a stranger cannot tell whether two-factor is on.
+    const tf = await twoFactor(db);
+    if (tf.on) {
+      const code = typedCode(b);
+      const step = code && await totpStep(tf.secret, code, tf.step);
+      if (!step) return json({ error: code ? 'That code is wrong or was already used. Wait for the next one and try again.' : 'Enter the 6-digit code from your authenticator app.', twoFactor: true }, 401);
+      await saveTwoFactor(db, { ...tf, step });
+    }
     return startSession(c, user.id);
   }
   // The way back in after a forgotten password: the owner sets RESET_KEY in the hosting settings and types it here.
@@ -57,6 +70,7 @@ export async function authRoute(c, action) {
     if (password.length < 8) fail(400, 'Use a password with at least 8 characters.');
     await db.run('UPDATE users SET pass = ? WHERE id = ?', await hashPassword(password), user.id);
     await db.run('DELETE FROM sessions WHERE user_id = ?', user.id);
+    await db.run(`DELETE FROM settings WHERE key = 'totp'`); // a lost phone is fixed the same way as a lost password
     return startSession(c, user.id);
   }
   if (action === 'password') {
@@ -70,6 +84,31 @@ export async function authRoute(c, action) {
     await db.run('DELETE FROM sessions WHERE user_id = ? AND csrf != ?', user.id, auth.csrf);
     return json({ ok: true });
   }
+  // step "start" makes a new secret, "confirm" switches it on once a code proves the app has it, "off" removes it.
+  if (action === 'twofactor') {
+    const auth = await authenticate(c);
+    requireAdmin(auth);
+    if (env.demo) fail(403, 'Two-factor login cannot be changed in demo mode.');
+    const user = await db.get('SELECT * FROM users WHERE id = ?', auth.user);
+    const tf = await twoFactor(db);
+    if (b.step === 'confirm') {
+      if (await throttle(c, 'login', 8, 900)) fail(429, 'Too many tries. Wait 15 minutes and try again.');
+      const step = tf.secret && !tf.on && await totpStep(tf.secret, typedCode(b));
+      if (!step) fail(400, 'That code is wrong. Check the key in your app and try the next code.');
+      await saveTwoFactor(db, { secret: tf.secret, on: true, step });
+      await db.run('DELETE FROM sessions WHERE user_id = ? AND csrf != ?', user.id, auth.csrf);
+      return json({ ok: true });
+    }
+    if (!(await checkPassword(password, user.pass))) fail(403, 'The password is wrong.');
+    if (b.step === 'off') {
+      await db.run(`DELETE FROM settings WHERE key = 'totp'`);
+      return json({ ok: true });
+    }
+    if (tf.on) fail(409, 'Two-factor login is already on.');
+    const secret = totpSecret();
+    await saveTwoFactor(db, { secret, on: false });
+    return json({ secret, link: `otpauth://totp/TeenyXS:${encodeURIComponent(user.email)}?secret=${secret}&issuer=TeenyXS` });
+  }
   return fail(404, 'Not found.');
 }
 
@@ -77,7 +116,7 @@ export async function me(c, auth) {
   return json({
     version: VERSION, setup: !(await c.db.get('SELECT id FROM users LIMIT 1')), needsKey: !!c.env.setupKey, demo: c.env.demo ? DEMO_LOGIN : null,
     scope: auth.scope, kind: auth.kind, admin: !!auth.admin, csrf: auth.csrf, collection: auth.collection, slug: auth.slug,
-    site: { name: c.site.name, url: c.site.url },
+    site: { name: c.site.name, url: c.site.url }, ...(auth.admin ? { twoFactor: !!(await twoFactor(c.db)).on } : {}),
   });
 }
 
@@ -191,7 +230,9 @@ async function submit(c, form, fields) {
 
 // --- Redirects ---
 
-const oldPathOk = (path) => /^\/[^\s]*$/.test(path) && !path.startsWith('//');
+// Addresses TeenyXS answers itself. A redirect from one of them would never run.
+const OWN_PATHS = /^\/(admin|api|media|try|mcp|embed\.js|edit\.js|sitemap\.xml|robots\.txt|feed\.xml|feed\.json|llms\.txt)?(\/|$)/;
+const oldPathOk = (path) => /^\/[^\s]*$/.test(path) && !path.startsWith('//') && !OWN_PATHS.test(path);
 const targetOk = (target) => isUrl(target) || /^\/(?!\/)\S*$/.test(target);
 
 export async function redirectsRoute(c, auth) {
@@ -203,7 +244,7 @@ export async function redirectsRoute(c, auth) {
   const b = await body(c);
   const path = String(b.path ?? '').trim();
   const target = String(b.target ?? '').trim();
-  if (!oldPathOk(path)) fail(400, 'The old address must start with a slash, like /old-page.');
+  if (!oldPathOk(path)) fail(400, 'The old address must start with a slash, like /old-page, and cannot be one TeenyXS uses itself, like /admin.');
   if (!targetOk(target)) fail(400, 'The new address must start with a slash or with https://.');
   if (path === target) fail(400, 'A redirect cannot point to itself.');
   await db.run('INSERT OR REPLACE INTO redirects (path, target, code) VALUES (?, ?, ?)', path, target, Number(b.code) === 302 ? 302 : 301);
@@ -321,6 +362,7 @@ const BACKUP = {
   submissions: ['id', 'form', 'data', 'created_at'],
   redirects: ['path', 'target', 'code'],
   media: ['key', 'name', 'type', 'size', 'created_at'],
+  revisions: ['id', 'entry_id', 'title', 'data', 'author', 'created_at'],
 };
 const SITE_KEYS = ['name', 'description', 'url', 'webhook_url', 'webhook_secret'];
 
@@ -347,6 +389,7 @@ export async function backupRoute(c, auth) {
   if (c.m !== 'POST') noMethod();
   if (env.demo) fail(403, 'Restoring a backup is switched off in demo mode.');
   const b = await body(c);
+  b.revisions ??= []; // backups made before 0.1.1 do not carry earlier versions
   // The whole file is checked before anything is touched: every table must be a list of rows that each carry their key.
   const isRow = (r) => r && typeof r === 'object' && !Array.isArray(r);
   const sound = b.teenyxs && Object.entries(BACKUP).every(([table, cols]) => Array.isArray(b[table]) && b[table].every((r) => isRow(r) && r[cols[0]] && typeof r[cols[0]] === 'string'));
@@ -354,7 +397,7 @@ export async function backupRoute(c, auth) {
 
   // Restoring replaces all content. The owner account, API tokens and share links stay as they are.
   // Every change is collected into one batch, so the old content is only gone once the new content is in.
-  const todo = ['suggestions', 'revisions', ...Object.keys(BACKUP)].map((table) => [`DELETE FROM ${table}`]);
+  const todo = ['suggestions', ...Object.keys(BACKUP)].map((table) => [`DELETE FROM ${table}`]);
   const files = isRow(b.files) ? b.files : {};
   const uploads = [];
   let fileCount = 0;

@@ -1,0 +1,2 @@
+# Netlify reads this file. On Vercel it would be served as a page.
+public/_headers

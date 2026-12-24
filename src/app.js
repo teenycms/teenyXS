@@ -93,8 +93,18 @@ async function route(req, env) {
     const r = await c.db.get('SELECT target, code FROM redirects WHERE path = ?', path);
     if (r) return new Response(null, { status: r.code, headers: { location: r.target } });
   }
+  // Someone following a link in a browser gets a short explanation. Programs still get the JSON error.
+  if (c.m === 'GET' && (req.headers.get('accept') || '').includes('text/html')) {
+    return new Response(NOT_HERE, { status: 404, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-content-type-options': 'nosniff' } });
+  }
   return fail(404, 'Not found.');
 }
+
+const NOT_HERE = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>Nothing to show here</title>
+<body style="font:17px/1.6 system-ui,sans-serif;max-width:34rem;margin:15vh auto;padding:0 1.2rem;color:#1b1a17">
+<h1 style="font-size:1.5rem">Nothing to show here</h1>
+<p>This address belongs to TeenyXS, which stores content for a website but does not draw the pages itself. If you followed a link to a page or a post, it lives on the owner's own website.</p>
+<p>If this is your site: open the dashboard, go to Settings and fill in "Address of your real site". Links then point there.</p>`;
 
 async function api(c) {
   let seg;

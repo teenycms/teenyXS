@@ -17,13 +17,13 @@ Optional settings, as environment variables:
 
 ## Where you can host it
 
-| Host | Database | Files | Status in 0.1.0 |
+| Host | Database | Files | Status in 0.2.0 |
 | --- | --- | --- | --- |
 | Node.js on any server or VPS | SQLite file | Disk, up to 10 MB each | Tested |
 | Docker | SQLite file in a volume | Volume | Config included, not tested yet |
 | Cloudflare Workers | D1 | R2, or D1 for files up to 1 MB | Tested on Cloudflare's local runtime, not deployed yet |
 | Netlify | Turso | Database, up to 1 MB | Config included, not tested yet |
-| Vercel | Turso | Database, up to 1 MB | Config included, not tested yet |
+| Vercel | Turso | Database, up to 1 MB | Tested |
 
 "Not tested yet" means the files were written from each host's current docs, but nobody has deployed them. If one fails, please open an issue. The Cloudflare setup passes every check on `wrangler dev`, which runs the same engine as the real thing on your own computer.
 
@@ -55,8 +55,10 @@ Files up to 1 MB are stored in D1. For bigger files, uncomment the `r2_buckets` 
 These hosts have no disk, so the content goes in a free [Turso](https://turso.tech) database.
 
 1. Create a Turso database. Copy its URL (starts with `libsql://`) and create a token for it.
-2. Put this folder in a GitHub repository and import it in Netlify or Vercel. No build command is needed.
+2. Put this folder in a GitHub repository and import it in Netlify or Vercel. No build command is needed. On Vercel, set the preset to "Other", not "Node".
 3. In the site's environment variables, add `TURSO_URL` and `TURSO_TOKEN`.
 4. Deploy, then open `/admin/` on your new address.
+
+Pick the function region closest to your Turso database (on Vercel: Settings, Functions, Function Region). Left on the default, every request can cross an ocean twice and take over a second.
 
 [Back to the README](../README.md)

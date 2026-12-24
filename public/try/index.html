@@ -9,6 +9,7 @@
   body { font: 17px/1.65 Georgia, serif; max-width: 40rem; margin: 3rem auto 8rem; padding: 0 1.2rem; color: #2b2622; background: #fff; }
   h1 { font-size: 2.2rem; line-height: 1.2; }
   h2 { margin-top: 2.5rem; }
+  img { max-width: 100%; height: auto; }
   .hint { font: 14px/1.5 system-ui, sans-serif; background: #eef6f5; border-radius: 8px; padding: .8rem 1rem; color: #24413f; }
   input, textarea { font: inherit; width: 100%; padding: .4rem .6rem; box-sizing: border-box; }
   button { font: inherit; padding: .4rem 1rem; }
@@ -31,8 +32,11 @@
 <h2>Latest posts</h2>
 <div data-teeny-list="posts" data-limit="3"><p>No posts yet.</p></div>
 
+<h2>Search</h2>
+<div data-teeny-search="posts"></div>
+
 <h2>Contact</h2>
-<div data-teeny-form="contact"><p>Make a form called "contact" in the dashboard and it shows up here.</p></div>
+<div data-teeny-form="contact"><p>A form shows up here once there is one with the slug "contact". Make a form in the dashboard and name it "Contact".</p></div>
 
 <script src="/embed.js"></script>
 </body>

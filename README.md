@@ -2,7 +2,7 @@
 
 A tiny headless CMS with zero dependencies. Add one script tag to the site you already have, click the parts you want to manage, and edit them right on the page.
 
-Version 0.1.0. Apache 2.0.
+Version 0.2.0. Apache 2.0.
 
 ![Editing a heading right on the page, with the TeenyXS bar at the bottom](docs/edit-on-your-site.jpg)
 
@@ -13,7 +13,9 @@ Version 0.1.0. Apache 2.0.
 - **Suggest and approve.** Share links and AI tools can propose changes. Nothing goes live until you approve it.
 - **One-page share links.** Let a client edit a single page or collection. No account, no password, and the link expires.
 - **The usual CMS parts.** Pages, posts, custom collections, forms with a message inbox, media uploads, redirects.
+- **One line per part.** A list of posts, a page for one post, a search box or a form each take a single line of HTML.
 - **Undo and backup.** The last 10 versions of every entry can be restored. The whole site downloads as one file.
+- **Two-factor login.** Optional. A code from an authenticator app on top of your password.
 - **SEO basics.** Sitemap, robots.txt, per-entry title and description, JSON-LD, RSS and JSON Feed.
 - **A clean JSON API** and an **MCP endpoint** for AI tools, off until you switch it on.
 - **No npm packages.** Plain JavaScript on the server and in the dashboard. No build step.
@@ -38,13 +40,13 @@ node server.js
 
 Open http://localhost:8787/admin/ and create the owner account. Your content is saved in the `data/` folder next to `server.js`. Back up that folder and you have backed up everything.
 
-It also runs on Docker, Cloudflare Workers, Netlify and Vercel. The steps for each are in [Hosting](docs/hosting.md).
+It also runs on Vercel, Docker, Cloudflare Workers and Netlify. The steps for each are in [Hosting](docs/hosting.md).
 
 ## Guides
 
 | Guide | What is in it |
 | --- | --- |
-| [Hosting](docs/hosting.md) | Settings, Docker, Cloudflare Workers, Netlify and Vercel, and what is tested so far. |
+| [Hosting](docs/hosting.md) | Settings, Vercel, Docker, Cloudflare Workers and Netlify, and what is tested so far. |
 | [Connect the site you already have](docs/connect-your-site.md) | The script tag, adopting parts of a page, lists, forms, share links and suggestions. |
 | [Undo, backup and passwords](docs/backup-and-passwords.md) | Earlier versions, backup and restore, moving to another host, a forgotten password. |
 | [The API](docs/api.md) | Endpoints, tokens and the webhook. |

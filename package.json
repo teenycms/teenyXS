@@ -1,6 +1,6 @@
 {
   "name": "teenyxs",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "A tiny headless CMS with no dependencies. Runs on Node.js, Docker, Cloudflare Workers, Netlify and Vercel.",
   "license": "Apache-2.0",
   "type": "module",

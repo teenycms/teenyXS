@@ -15,7 +15,7 @@
       headers: { authorization: `Bearer ${X.token}`, ...(data ? { 'content-type': raw ? data.type : 'application/json' } : {}) },
     });
     const out = await res.json().catch(() => ({}));
-    if (!res.ok) throw new Error(out.error || 'That did not work. Please try again.');
+    if (!res.ok) throw new Error(out.error || (res.status === 413 ? 'That file is too large for this host.' : 'That did not work. Please try again.'));
     return out;
   }
 
@@ -45,6 +45,7 @@
   let active = null; // the item being edited right now
   let adopting = false;
   let keys = {}; // what Esc and Ctrl+Enter do in the current mode
+  const SIZES = [['Small', '33%'], ['Medium', '66%'], ['Full width', '100%']];
 
   const btn = (label, fn, main) => el('button', { type: 'button', className: main ? 'txs-main' : '', onclick: fn }, label);
   const idleText = () => {
@@ -58,6 +59,7 @@
     keys = {};
     document.documentElement.classList.remove('txs-adopting');
     for (const n of document.querySelectorAll('[data-txs-pick]')) { n.removeAttribute('tabindex'); n.removeAttribute('data-txs-pick'); }
+    X.items.forEach(mark); // a part adopted a moment ago gets its Tab stop back
     say.textContent = message || idleText();
     buttons.replaceChildren(...(owner ? [btn('Adopt', startAdopt, true)] : []), btn('Exit', () => { sessionStorage.removeItem('teenyxs'); location.reload(); }));
   }
@@ -84,7 +86,16 @@
     node.contentEditable = item.html ? 'true' : 'plaintext-only';
     node.classList.add('txs-now');
     node.focus();
+    // Click a picture inside the text to pick how wide it is.
+    const resize = (ev) => {
+      const img = ev.target;
+      if (img.tagName !== 'IMG' || !item.html) return;
+      say.textContent = 'Picture size:';
+      buttons.replaceChildren(...SIZES.map(([label, width]) => btn(label, () => { img.style.width = width; })), btn('Save', submit, true), btn('Cancel', keys.cancel));
+    };
+    node.addEventListener('click', resize);
     const stop = (message, revert) => {
+      node.removeEventListener('click', resize);
       node.removeAttribute('contenteditable');
       node.classList.remove('txs-now');
       if (revert) node.innerHTML = before;
@@ -122,6 +133,24 @@
     buttons.firstChild.focus();
   }
 
+  // A tagged part whose entry does not exist yet is created from what the page shows, then opened like any other.
+  async function open(item) {
+    if (item.missing) {
+      const [collection, slug] = item.ref.split('/');
+      const shown = item.el.tagName === 'IMG' ? item.el.src : item.html ? item.el.innerHTML : item.el.textContent.trim();
+      const title = item.field === 'title' ? shown : slug.replace(/-/g, ' ').replace(/^./, (ch) => ch.toUpperCase());
+      try {
+        await call(`/${collection}`, 'POST', { title, slug, status: 'published', fields: item.field === 'title' ? {} : { [item.field]: shown } });
+        item.missing = false;
+        fresh();
+      } catch (e) { say.textContent = e.message; return; }
+    }
+    if (item.el.tagName === 'IMG') editImage(item); else editText(item);
+  }
+
+  // Parts the CMS already fills in, and anything inside or around them, cannot be adopted a second time.
+  const managed = (n) => n.closest('[data-teeny-list], [data-teeny-form], [data-teeny-search]') || X.items.some((i) => i.el.contains(n) || n.contains(i.el));
+
   // Builds a selector that finds this element again on the next visit.
   function selectorFor(node) {
     const parts = [];
@@ -140,7 +169,7 @@
     // Let the Tab key reach every image and every element that holds text of its own.
     for (const n of document.body.querySelectorAll('*')) {
       const holdsText = [...n.childNodes].some((t) => t.nodeType === 3 && t.textContent.trim());
-      if (bar.contains(n) || n.hasAttribute('tabindex') || /^(SCRIPT|STYLE|TEMPLATE)$/.test(n.tagName) || !(n.tagName === 'IMG' || holdsText)) continue;
+      if (bar.contains(n) || n.hasAttribute('tabindex') || managed(n) || /^(SCRIPT|STYLE|TEMPLATE)$/.test(n.tagName) || !(n.tagName === 'IMG' || holdsText)) continue;
       n.tabIndex = 0;
       n.setAttribute('data-txs-pick', '');
     }
@@ -150,7 +179,7 @@
 
   async function adopt(node) {
     if (node === document.body || node === document.documentElement) return;
-    if (X.items.some((i) => i.el === node)) { say.textContent = 'That part is already editable. Pick another, or press Done.'; return; }
+    if (managed(node)) { say.textContent = 'That part is already managed here. Pick another, or press Done.'; return; }
     const isImage = node.tagName === 'IMG';
     const guess = (isImage ? node.alt : node.textContent).trim().split(/\s+/).slice(0, 4).join(' ');
     const title = prompt('Give this part a name, so you can find it in the dashboard:', guess || 'Untitled');
@@ -176,7 +205,7 @@
     if (!item || !canEdit(item)) return;
     ev.preventDefault();
     ev.stopPropagation();
-    if (item.el.tagName === 'IMG') editImage(item); else editText(item);
+    open(item);
   }, true);
 
   // The same things by keyboard.
@@ -188,9 +217,15 @@
     const item = X.items.find((i) => i.el === ev.target);
     if (!item || !canEdit(item)) return;
     ev.preventDefault();
-    if (item.el.tagName === 'IMG') editImage(item); else editText(item);
+    open(item);
   }, true);
 
-  X.items.forEach(mark);
+  // The owner can start managing a tagged part that has no entry yet.
+  if (owner) {
+    for (const node of X.missing) {
+      const field = node.dataset.field || (node.tagName === 'IMG' ? 'image' : 'body');
+      X.items.push({ el: node, ref: node.dataset.teeny, field, html: (X.html[node.dataset.teeny.split('/')[0]] || []).includes(field), missing: true });
+    }
+  }
   idle();
 })();

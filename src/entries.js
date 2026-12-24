@@ -4,7 +4,8 @@ import { now, uid, slugify, parse, json, fail, safeHtml } from './util.js';
 import { level, body, collections, entryUrl, notify, requireAdmin } from './core.js';
 
 const isLive = (r) => r.status === 'published' && r.published_at <= now();
-const plain = (html) => String(html ?? '').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+const CODES = { lt: '<', gt: '>', amp: '&', quot: '"', nbsp: ' ' };
+const plain = (html) => String(html ?? '').replace(/<[^>]+>/g, ' ').replace(/&(lt|gt|amp|quot|nbsp|#\d+);/g, (_, k) => CODES[k] ?? String.fromCharCode(k.slice(1))).replace(/\s+/g, ' ').trim();
 const deny = (auth) => fail(auth.scope === 'none' ? 401 : 403, 'You are not allowed to change this.');
 const find = (c, col, slug) => c.db.get('SELECT * FROM entries WHERE collection = ? AND slug = ?', col.slug, slug);
 
@@ -67,7 +68,12 @@ export async function listEntries(c, col, auth) {
     const field = k.match(/^filter\[(\w+)\]$/)?.[1];
     if (field) { where.push(`CAST(json_extract(data, '$.' || ?) AS TEXT) = ?`); args.push(field, v); }
   }
-  if (q.get('q')) { where.push('(title LIKE ? OR data LIKE ?)'); args.push(`%${q.get('q')}%`, `%${q.get('q')}%`); }
+  if (q.get('q')) {
+    // % and _ mean "anything" to the database, so they are escaped to be searched for as typed.
+    const like = `%${q.get('q').replace(/[\\%_]/g, '\\$&')}%`;
+    where.push(`(title LIKE ? ESCAPE '\\' OR data LIKE ? ESCAPE '\\')`);
+    args.push(like, like);
+  }
 
   const sort = q.get('sort') || '-published_at';
   const key = ['title', 'published_at', 'created_at', 'updated_at'].find((k) => k === sort.replace(/^-/, '')) || 'published_at';
@@ -91,7 +97,7 @@ export async function createEntry(c, col, auth) {
   if (lvl < 2 || auth.kind === 'share') deny(auth);
   const b = await body(c);
   const title = String(b.title ?? '').trim().slice(0, 200);
-  const slug = slugify(b.slug || title);
+  const slug = slugify(b.slug || title.replace(/<[^>]*>/g, ' '));
   if (!title || !slug) fail(400, 'Give it a title.');
   if (await find(c, col, slug)) fail(409, `The slug "${slug}" is already used in ${col.name}. Pick another name.`);
   const t = now();

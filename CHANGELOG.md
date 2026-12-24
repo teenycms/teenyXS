@@ -1,5 +1,25 @@
 # Changelog
 
+## 0.2.0
+
+- Two-factor login: an optional code from an authenticator app, set up under Settings.
+- One page can show any post: `data-teeny-entry="posts"` picks the entry from the address.
+- A search box for your site: `data-teeny-search="posts"`.
+- `data-more="More"` on a list adds a button that loads the next lot.
+- The dashboard shows the exact code to paste for a list, a single entry, a search box and a form.
+- The dashboard says so when "Address of your real site" is still empty.
+- Vercel is now tested on the real host.
+- Pick a picture's width (Small, Medium, Full width) while editing, in the dashboard and on the page.
+- Pictures no longer spill out of the part they sit in on sites without their own picture rule.
+- A tagged part with no entry yet can be created by clicking it while editing.
+- Adopt no longer offers parts that are already managed.
+- Backups now carry the earlier versions of each entry.
+- Opening a page or post address on the CMS itself shows a short explanation, not a raw error.
+- Searching for % or _ finds those characters, not everything.
+- Redirects from addresses TeenyXS uses itself, such as /admin, are refused.
+- A file that is too large for the host gets a readable message.
+- On Vercel, /admin without the slash can no longer be framed, and the _headers file is no longer served.
+
 ## 0.1.0
 
 First release.

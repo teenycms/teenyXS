@@ -79,7 +79,9 @@ td a:hover { text-decoration-color: var(--ink); }
 .richbar { display: flex; gap: .25rem; margin-bottom: .4rem; flex-wrap: wrap; }
 .richbar button { min-height: 30px; padding: 0 .7rem; font-size: .82rem; }
 .rich { min-height: 9rem; padding: .7rem .9rem; border: 1px solid var(--line); border-radius: 10px; background: #fff; }
-.rich img { max-width: 100%; }
+.rich img { max-width: 100%; height: auto; cursor: pointer; }
+.sizes { display: flex; gap: .25rem; align-items: center; font-size: .82rem; color: var(--muted, #6b655c); }
+[hidden] { display: none !important; }
 .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: .8rem; }
 .grid .card { padding: .7rem; margin: 0; font-size: .85rem; overflow-wrap: anywhere; }
 .grid img, .grid .file { width: 100%; height: 100px; object-fit: cover; border-radius: 8px; background: var(--line-2); display: grid; place-items: center; }

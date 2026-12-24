@@ -296,6 +296,75 @@ test('limits still work when the host passes on no visitor address', async () =>
   assert.equal((await bad()).status, 429);
 });
 
+test('fixes from the first real deploy', async () => {
+  const s = await site();
+  // search treats % and _ as plain characters
+  await page(s, 'Fifty percent', { body: '<p>50% off</p>' });
+  await page(s, 'Plain');
+  assert.equal((await s.call('/api/v1/pages?q=%25')).data.total, 1);
+  assert.equal((await s.call('/api/v1/pages?q=_')).data.total, 0);
+  // tags in a title stay out of the slug
+  assert.equal((await page(s, 'Big <b>news</b> today')).data.slug, 'big-news-today');
+  // redirects cannot start from an address TeenyXS answers itself
+  for (const path of ['/admin', '/admin/x', '/api/v1', '/embed.js', '/', '/try/']) assert.equal((await s.call('/api/v1/redirects', { body: { path, target: '/x' } })).status, 400, path);
+  assert.equal((await s.call('/api/v1/redirects', { body: { path: '/administrator', target: '/x' } })).status, 201);
+  // a browser gets a readable page for an unknown address, a program still gets JSON
+  const html = await s.raw('/blog/nope', { headers: { accept: 'text/html,*/*' } });
+  assert.equal(html.status, 404);
+  assert.match(html.headers.get('content-type'), /text\/html/);
+  assert.match((await s.raw('/blog/nope')).headers.get('content-type'), /json/);
+
+  // untrusted HTML keeps one of the three picture widths and nothing else
+  const link = (await s.call('/api/v1/tokens', { body: { kind: 'share', name: 'Sam', collection: 'pages', slug: 'plain', scope: 'write' } })).data.token;
+  const sent = '<img src="https://a.example/p.jpg" style="width: 66%;"><img src="/q.jpg" style="width:66%;position:fixed"><img src="/r.jpg" style="width:40%" onerror="x()">';
+  const body = (await s.call('/api/v1/pages/plain', { method: 'PATCH', body: { fields: { body: sent } }, ...s.bearer(link) })).data.fields.body;
+  assert.equal(body, '<img src="https://a.example/p.jpg" alt="" style="width:66%"><img src="/q.jpg" alt=""><img src="/r.jpg" alt="">');
+
+  // a backup carries earlier versions, and an older backup without them still restores
+  await s.call('/api/v1/pages/plain', { method: 'PATCH', body: { fields: { body: '<p>second</p>' } } });
+  const before = (await s.call('/api/v1/pages/plain/revisions')).data.items.length;
+  assert.ok(before >= 1);
+  const backup = (await s.call('/api/v1/backup')).data;
+  assert.equal(backup.revisions.length >= before, true);
+  assert.equal((await s.call('/api/v1/backup', { body: backup })).status, 200);
+  assert.equal((await s.call('/api/v1/pages/plain/revisions')).data.items.length, before);
+  const { revisions, ...old } = backup;
+  assert.equal((await s.call('/api/v1/backup', { body: old })).status, 200);
+  assert.equal((await s.call('/api/v1/pages/plain/revisions')).data.items.length, 0);
+});
+
+test('two-factor login', async () => {
+  const { totpCode } = await import('../src/util.js');
+  assert.equal(await totpCode('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ', 1), '287082', 'matches the published test value');
+  const s = await site();
+  const step = () => Math.floor(Date.now() / 30000);
+  const login = (extra) => s.call('/api/v1/auth/login', { body: { ...OWNER, ...extra }, anon: true });
+  assert.equal((await s.call('/api/v1/me')).data.twoFactor, false);
+  assert.equal((await s.call('/api/v1/me', { anon: true })).data.twoFactor, undefined, 'strangers are not told');
+  assert.equal((await s.call('/api/v1/auth/twofactor', { body: { step: 'start', password: 'nope' } })).status, 403);
+  assert.equal((await s.call('/api/v1/auth/twofactor', { body: { step: 'start', password: OWNER.password }, anon: true })).status, 401);
+  const { secret, link } = (await s.call('/api/v1/auth/twofactor', { body: { step: 'start', password: OWNER.password } })).data;
+  assert.match(secret, /^[A-Z2-7]{32}$/);
+  assert.ok(link.startsWith('otpauth://totp/TeenyXS:') && link.includes(secret));
+  assert.equal((await login()).status, 200, 'not on until it is confirmed');
+  assert.equal((await s.call('/api/v1/auth/twofactor', { body: { step: 'confirm', code: '000000' } })).status, 400);
+  assert.equal((await s.call('/api/v1/auth/twofactor', { body: { step: 'confirm', code: await totpCode(secret, step() - 1) } })).status, 200);
+  assert.equal((await s.call('/api/v1/me')).data.twoFactor, true);
+
+  const noCode = await login();
+  assert.equal(noCode.status, 401);
+  assert.equal(noCode.data.twoFactor, true);
+  assert.equal((await login({ password: 'nope', code: await totpCode(secret, step()) })).data.twoFactor, undefined, 'a wrong password never reveals it');
+  assert.equal((await login({ code: '123456' })).status, 401);
+  const code = await totpCode(secret, step());
+  assert.equal((await login({ code: `${code.slice(0, 3)} ${code.slice(3)}` })).status, 200, 'spaces are fine');
+  assert.equal((await login({ code })).status, 401, 'a code works once');
+  assert.equal((await s.call('/api/v1/auth/twofactor', { body: { step: 'start', password: OWNER.password } })).status, 409);
+  assert.ok(!JSON.stringify((await s.call('/api/v1/backup')).data).includes(secret), 'the key is not in a backup');
+  assert.equal((await s.call('/api/v1/auth/twofactor', { body: { step: 'off', password: OWNER.password } })).status, 200);
+  assert.equal((await s.call('/api/v1/me')).data.twoFactor, false);
+});
+
 test('forgotten password', async () => {
   const off = await site();
   assert.equal((await off.call('/api/v1/auth/reset', { body: { email: OWNER.email, key: 'x', password: 'brand-new-pass' }, anon: true })).status, 403, 'off unless RESET_KEY is set');

@@ -30,7 +30,7 @@ async function api(path, method = 'GET', data) {
   const res = await fetch(`/api/v1${path}`, opt);
   const out = await res.json().catch(() => ({}));
   if (res.status === 401 && me.admin) { location.reload(); }
-  if (!res.ok) throw new Error(out.error || 'That did not work. Please try again.');
+  if (!res.ok) throw Object.assign(new Error(out.error || (res.status === 413 ? 'That file is too large for this host.' : 'That did not work. Please try again.')), { data: out });
   return out;
 }
 
@@ -58,6 +58,8 @@ const select = (options, value) => h('select', { value }, options.map((o) => (Ar
 const button = (label, onclick, cls = '') => h('button', { type: 'button', class: cls, onclick: run(onclick) }, label);
 const head = (title, ...right) => h('div', { class: 'head' }, h('h1', {}, title), h('div', { class: 'actions', style: 'margin:0' }, right));
 const snippet = (code) => h('div', {}, h('pre', {}, code), button('Copy', () => copy(code), 'quiet'));
+// Code for the owner's own pages, with the script line that makes it work.
+const onSite = (code) => [h('p', { class: 'muted' }, 'Paste this into a page of your site. The script line goes in once per page, just before </body>.'), snippet(`${code}\n<script src="${origin}/embed.js"></script>`)];
 
 function field(label, control, hint) {
   const simple = ['INPUT', 'TEXTAREA', 'SELECT'].includes(control.tagName);
@@ -99,6 +101,13 @@ function rich(value) {
     cmd('List', 'insertUnorderedList'), cmd('Numbers', 'insertOrderedList'),
     h('button', { type: 'button', onclick: () => { const url = prompt('Link address:', 'https://'); if (url) { box.focus(); document.execCommand('createLink', false, url); } } }, 'Link'),
     picker((url) => { box.focus(); document.execCommand('insertImage', false, url); }, 'image/*', 'Image'));
+  // Click a picture in the text and these appear, to set how wide it is.
+  let img = null;
+  const sizes = h('span', { class: 'sizes' }, 'Picture size:', [['Small', '33%'], ['Medium', '66%'], ['Full width', '100%']]
+    .map(([label, width]) => h('button', { type: 'button', onclick: () => { if (img) img.style.width = width; } }, label)));
+  sizes.hidden = true;
+  bar.append(sizes);
+  box.addEventListener('click', (ev) => { img = ev.target.tagName === 'IMG' ? ev.target : null; sizes.hidden = !img; });
   return { el: h('div', {}, bar, box), get: () => box.innerHTML };
 }
 
@@ -153,15 +162,23 @@ function authView() {
   const email = input(me.demo?.email, { type: 'email', required: true, autocomplete: 'username' });
   const pass = input(me.demo?.password, { type: 'password', required: true, minlength: setup ? 8 : 1, autocomplete: setup ? 'new-password' : 'current-password' });
   const key = setup && me.needsKey ? input('', { required: true }) : null;
+  const code = input('', { inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7 });
+  const codeRow = field('Code from your authenticator app', code, 'Lost your phone? Use "Forgot your password?". It also switches two-factor login off.');
+  codeRow.hidden = true;
   const intro = setup ? 'Welcome. Create the owner account to get started.'
     : me.demo ? 'This is a demo. The login is filled in for you, and everything resets every hour.' : 'Log in to manage your content.';
   app.replaceChildren(h('form', { class: 'card auth', onsubmit: run(async () => {
-    await api(`/auth/${setup ? 'setup' : 'login'}`, 'POST', { email: email.value, password: pass.value, key: key?.value });
+    try {
+      await api(`/auth/${setup ? 'setup' : 'login'}`, 'POST', { email: email.value, password: pass.value, key: key?.value, code: code.value });
+    } catch (e) {
+      if (e.data?.twoFactor) { codeRow.hidden = false; code.required = true; code.value = ''; code.focus(); }
+      throw e;
+    }
     await start();
   }) },
   h('h1', {}, 'TeenyXS'), h('p', { class: 'muted' }, intro),
   field('Email', email), field('Password', pass, setup && 'At least 8 characters.'),
-  key && field('Setup key', key, 'The SETUP_KEY value from your hosting settings.'),
+  key && field('Setup key', key, 'The SETUP_KEY value from your hosting settings.'), codeRow,
   h('div', { class: 'actions' }, h('button', { class: 'primary' }, setup ? 'Create account' : 'Log in'), !setup && !me.demo && button('Forgot your password?', resetView, 'quiet'))));
 }
 
@@ -177,7 +194,9 @@ function shell(main) {
       h('span', { class: 'spacer' }),
       button('Edit on your site', editOnSite, 'primary'),
       button('Log out', async () => { await api('/auth/logout', 'POST'); location.reload(); }, 'quiet')),
-    h('main', {}, me.demo && h('p', { class: 'note' }, 'Demo mode: play freely. Everything resets every hour.'), main)));
+    h('main', {}, me.demo && h('p', { class: 'note' }, 'Demo mode: play freely. Everything resets every hour.'),
+      !me.demo && !me.site.url && h('p', { class: 'note' }, 'Links to your pages and posts point at TeenyXS itself until you fill in "Address of your real site" in ', h('a', { href: '#/settings' }, 'Settings'), '.'),
+      main)));
 }
 
 // Opens the owner's real site with a short-lived pass, so the embed script switches to edit mode there.
@@ -226,6 +245,11 @@ async function content(slug, entry) {
       find, h('button', {}, 'Search'), list.q && button('Show all', () => { list.q = ''; list.offset = 0; return render(); }, 'quiet')),
     table(['Title', 'Slug', 'Status', 'Updated'], items.map((e) => [h('a', { href: `#/content/${slug}/${e.slug}` }, e.title), e.slug, h('span', { class: `tag ${e.status}` }, e.status), when(e.updated_at)]),
       list.q ? `Nothing matches "${list.q}".` : 'Nothing here yet.'),
+    slug !== 'blocks' && h('details', {}, h('summary', {}, `Show ${col.name.toLowerCase()} on your site`),
+      h('h3', {}, 'A list'), onSite(`<div data-teeny-list="${slug}" data-limit="5" data-more="More"></div>`),
+      h('h3', {}, 'A page that shows one of them'), h('p', { class: 'muted' }, `Make one page, for example /${slug}-item, and set this collection's "Address on your site" to /${slug}-item?slug={slug}.`),
+      onSite(`<div data-teeny-entry="${slug}">\n  <h1 data-field="title"></h1>${col.fields.filter((f) => f.type === 'richtext').map((f) => `\n  <div data-field="${f.key}"></div>`).join('')}\n</div>`),
+      h('h3', {}, 'A search box'), onSite(`<div data-teeny-search="${slug}"></div>`)),
     total > PER_PAGE && h('div', { class: 'actions' },
       list.offset > 0 && button('Newer', turn(-PER_PAGE)),
       list.offset + PER_PAGE < total && button('Older', turn(PER_PAGE)),
@@ -246,7 +270,7 @@ function history(col, e) {
   const load = run(async (ev) => {
     if (!ev.target.open) return;
     const { items } = await api(path);
-    box.replaceChildren(table(['Replaced on', 'Changed by', 'What it said', ''], items.map((r) => [when(r.created_at), r.author || '', `${r.title}: ${r.preview}`, button('Restore', restore(r), 'quiet')]),
+    box.replaceChildren(table(['Replaced on', 'Replaced by', 'What it said', ''], items.map((r) => [when(r.created_at), r.author || '', `${r.title}: ${r.preview}`, button('Restore', restore(r), 'quiet')]),
       'No earlier versions yet. One is kept each time the title or content changes.'));
   });
   return h('details', { ontoggle: load }, h('summary', {}, 'Earlier versions'), box);
@@ -294,7 +318,7 @@ function entryForm(col, e) {
     h('div', { class: 'actions' }, h('button', { class: 'primary' }, 'Save'), e && button('Delete', remove, 'danger')),
     e && history(col, e),
     e && h('details', {}, h('summary', {}, 'Use it on your site'),
-      h('p', { class: 'muted' }, 'Put this attribute on any element of a page that loads the embed script:'), snippet(`<div data-teeny="${ref}"></div>`),
+      onSite(`<div data-teeny="${ref}"></div>`),
       h('p', { class: 'muted' }, 'Or read it as JSON:'), snippet(`${origin}/api/v1/${ref}`)));
 }
 
@@ -365,7 +389,7 @@ async function formsView(slug) {
     head(form ? form.name : 'New form', h('a', { class: 'button', href: '#/forms' }, 'Back')),
     field('Name', name), field('Message after sending', message), h('h2', {}, 'Fields'), rows.el,
     h('div', { class: 'actions' }, h('button', { class: 'primary' }, 'Save'), form && button('Delete', remove, 'danger'))),
-  form && [h('h2', {}, 'Put it on your site'), snippet(`<div data-teeny-form="${slug}"></div>`),
+  form && [h('h2', {}, 'Put it on your site'), onSite(`<div data-teeny-form="${slug}"></div>`),
     h('h2', {}, `Messages (${subs.length})`),
     table(['Received', 'Message', ''], subs.map((s) => [when(s.created_at), Object.entries(s.data).map(([k, v]) => h('div', {}, h('b', {}, `${k}: `), v)), button('Delete', dropSub(s.id), 'quiet')]), 'Nothing has come in yet.')]];
 }
@@ -468,6 +492,22 @@ async function settingsView() {
   const next = input('', { type: 'password', required: true, minlength: 8, autocomplete: 'new-password' });
   const setPassword = run(async () => { await api('/auth/password', 'POST', { current: current.value, next: next.value }); toast('Password changed.'); current.value = ''; next.value = ''; });
 
+  // Two-factor login: the password, plus a code from an authenticator app on the owner's phone.
+  const tfPass = input('', { type: 'password', required: true, autocomplete: 'current-password', 'aria-label': 'Your password' , placeholder: 'Your password' });
+  const tfCode = input('', { required: true, inputmode: 'numeric', autocomplete: 'one-time-code', maxlength: 7, placeholder: '6-digit code', 'aria-label': '6-digit code' });
+  const tfBox = h('div', {});
+  const tfDone = (on, message) => { me.twoFactor = on; toast(message); render(); };
+  const tfStart = run(async () => {
+    const out = await api('/auth/twofactor', 'POST', { step: 'start', password: tfPass.value });
+    tfBox.replaceChildren(h('div', { class: 'card' },
+      h('p', {}, '1. Open an authenticator app on your phone (Google Authenticator, Authy, 1Password and others work) and add an account by typing in this key:'), snippet(out.secret),
+      h('p', { class: 'muted' }, 'On your phone right now? ', h('a', { href: out.link }, 'Open it in the app'), '.'),
+      h('p', {}, '2. Type the 6-digit code the app shows:'),
+      h('form', { class: 'row', onsubmit: run(async () => { await api('/auth/twofactor', 'POST', { step: 'confirm', code: tfCode.value }); tfDone(true, 'Two-factor login is on.'); }) }, tfCode, h('button', { class: 'primary' }, 'Turn on'))));
+    tfCode.focus();
+  });
+  const tfOff = run(async () => { await api('/auth/twofactor', 'POST', { step: 'off', password: tfPass.value }); tfDone(false, 'Two-factor login is off.'); });
+
   const download = async () => {
     const data = await api('/backup');
     const a = h('a', { href: URL.createObjectURL(new Blob([JSON.stringify(data)], { type: 'application/json' })), download: `teenyxs-backup-${data.exported_at.slice(0, 10)}.json` });
@@ -511,6 +551,10 @@ async function settingsView() {
 
     h('h2', {}, 'Password'),
     h('form', { onsubmit: setPassword }, h('div', { class: 'two' }, field('Current password', current), field('New password', next)), h('button', {}, 'Change password')),
+    h('h2', {}, 'Two-factor login'),
+    h('p', { class: 'muted' }, me.twoFactor ? 'On. Logging in takes your password and a code from your authenticator app.'
+      : 'Off. Turn it on and logging in also asks for a code from an app on your phone, so a stolen password is not enough.'),
+    !me.demo && h('form', { class: 'row', onsubmit: me.twoFactor ? tfOff : tfStart }, tfPass, h('button', {}, me.twoFactor ? 'Turn off' : 'Set up')), tfBox,
     h('p', { class: 'muted' }, `TeenyXS ${me.version}`)];
 }
 

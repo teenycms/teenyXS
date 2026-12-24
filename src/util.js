@@ -1,6 +1,6 @@
 // Small helpers shared by every part of the server. Nothing in here touches the database.
 
-export const VERSION = '0.1.0';
+export const VERSION = '0.2.0';
 
 export const now = () => new Date().toISOString();
 export const uid = () => crypto.randomUUID();
@@ -58,6 +58,29 @@ export async function hmac(secret, body) {
 // 100,000 rounds is the most Cloudflare Workers allows for PBKDF2.
 const ROUNDS = 100000;
 
+// --- Two-factor codes (TOTP, RFC 6238): the 6 digits an authenticator app shows, new every 30 seconds ---
+
+const B32 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ234567';
+export const totpSecret = () => [...crypto.getRandomValues(new Uint8Array(32))].map((b) => B32[b & 31]).join('');
+
+export async function totpCode(secret, step) {
+  const bits = [...secret].map((ch) => B32.indexOf(ch).toString(2).padStart(5, '0')).join('');
+  const key = await crypto.subtle.importKey('raw', Uint8Array.from(bits.match(/.{8}/g), (b) => parseInt(b, 2)), { name: 'HMAC', hash: 'SHA-1' }, false, ['sign']);
+  const counter = new Uint8Array(8);
+  new DataView(counter.buffer).setUint32(4, step);
+  const mac = new Uint8Array(await crypto.subtle.sign('HMAC', key, counter));
+  const at = mac[19] & 15; // the last byte says where in the result to read four bytes
+  return String((((mac[at] & 127) << 24) | (mac[at + 1] << 16) | (mac[at + 2] << 8) | mac[at + 3]) % 1e6).padStart(6, '0');
+}
+
+// Returns the 30-second step a code belongs to, or 0 if it is wrong. One step either side is accepted, for clocks that
+// are a little off. "after" is the last step already used, so a code that was seen once cannot be used again.
+export async function totpStep(secret, code, after = 0) {
+  const t = Math.floor(Date.now() / 30000);
+  for (const step of [t, t - 1, t + 1]) if (step > after && (await totpCode(secret, step)) === code) return step;
+  return 0;
+}
+
 async function pbkdf2(password, saltHex, iterations) {
   const key = await crypto.subtle.importKey('raw', enc.encode(password), 'PBKDF2', false, ['deriveBits']);
   const salt = Uint8Array.from(saltHex.match(/../g), (h) => parseInt(h, 16));
@@ -89,5 +112,9 @@ export function safeHtml(html) {
     .replace(new RegExp(`&lt;(\\/?)(${PLAIN})(?:\\s(?:(?!&gt;)[^<>])*)?\\/?&gt;`, 'gi'), '<$1$2>')
     .replace(new RegExp(`&lt;a\\s(?:(?!&gt;)[^<>])*?href="(${SAFE_URL})"(?:(?!&gt;)[^<>])*&gt;`, 'gi'), '<a href="$1" rel="nofollow noopener">')
     .replace(/&lt;\/a&gt;/gi, '</a>')
-    .replace(new RegExp(`&lt;img\\s(?:(?!&gt;)[^<>])*?src="(${SAFE_URL})"(?:(?!&gt;)[^<>])*&gt;`, 'gi'), '<img src="$1" alt="">');
+    // A picture keeps its address and, if it has one, one of the three widths the editors offer.
+    .replace(new RegExp(`&lt;img\\s(?:(?!&gt;)[^<>])*?src="(${SAFE_URL})"(?:(?!&gt;)[^<>])*&gt;`, 'gi'), (tag, src) => {
+      const width = tag.match(/\sstyle="width:\s?(33|66|100)%;?"/i);
+      return `<img src="${src}" alt=""${width ? ` style="width:${width[1]}%"` : ''}>`;
+    });
 }
